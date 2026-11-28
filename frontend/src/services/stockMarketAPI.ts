@@ -85,8 +85,8 @@ export interface ChatMessage {
   content: string;
   isUser: boolean;
   timestamp: Date;
-  /** Set when the request failed; the UI offers a retry with `retryText`. */
-  error?: { message: string; retryText: string };
+  /** Set when the request failed; the UI offers a retry with `retryText`, or sign-in when `signIn` is set. */
+  error?: { message: string; retryText: string; signIn?: boolean };
   data?: {
     stockPrice?: StockPrice;
     prediction?: Prediction;
@@ -158,7 +158,7 @@ class StockMarketAPI {
       return {
         ...base,
         content: `Sorry, I couldn't get ${what} for ${symbol}. ${reason}`,
-        error: { message: reason, retryText: message },
+        error: { message: reason, retryText: message, signIn: err instanceof ApiError && err.status === 401 },
       };
     };
 

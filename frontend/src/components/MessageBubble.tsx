@@ -1,4 +1,5 @@
-import { RotateCcw } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { LogIn, RotateCcw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ChatMessage } from '@/services/stockMarketAPI';
 
@@ -26,7 +27,15 @@ export function MessageBubble({ message, onRetry }: MessageBubbleProps) {
         <span className="sr-only">StockAI: </span>
         {content}
       </p>
-      {error && onRetry && (
+      {error?.signIn && (
+        <Button variant="outline" size="sm" className="mt-2" asChild>
+          <Link to="/login">
+            <LogIn className="mr-2 h-4 w-4" aria-hidden="true" />
+            Sign in again
+          </Link>
+        </Button>
+      )}
+      {error && !error.signIn && onRetry && (
         <Button variant="outline" size="sm" className="mt-2" onClick={() => onRetry(error.retryText)}>
           <RotateCcw className="mr-2 h-4 w-4" aria-hidden="true" />
           Try again
