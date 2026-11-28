@@ -5,5 +5,5 @@ import { quote } from '../services/quote';
 
 export const handler = httpHandler(
   async ({ query }) => ({ body: await quote(query.symbol), cacheSeconds: 30 }),
-  { querySchema: SymbolQuerySchema },
+  { querySchema: SymbolQuerySchema, public: true },
 );

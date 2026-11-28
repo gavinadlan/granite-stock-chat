@@ -25,7 +25,7 @@ const chart = {
 afterEach(() => vi.unstubAllGlobals());
 
 const call = (h: typeof quote, symbol?: string) =>
-  h({ queryStringParameters: symbol ? { symbol } : null, headers: {} }, {}).then((r) => ({ status: r.statusCode, body: JSON.parse(r.body) }));
+  h({ rawPath: '/v1', queryStringParameters: symbol ? { symbol } : null, headers: {} }, {}).then((r) => ({ status: r.statusCode, body: JSON.parse(r.body) }));
 
 describe('response contracts', () => {
   it('quote', async () => {

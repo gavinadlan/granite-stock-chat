@@ -5,5 +5,5 @@ import { news } from '../services/news';
 
 export const handler = httpHandler(
   async ({ query }) => ({ body: await news(query), cacheSeconds: 600 }),
-  { querySchema: NewsQuerySchema },
+  { querySchema: NewsQuerySchema, public: true },
 );
