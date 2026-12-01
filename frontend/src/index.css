@@ -2,6 +2,17 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Archivo variable (OFL), latin subset only, self-hosted. The wdth file carries both axes:
+   wght 100-900 and wdth 62-125%. Characters outside latin fall back to the system font. */
+@font-face {
+  font-family: "Archivo Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  font-stretch: 62% 125%;
+  src: url("@fontsource-variable/archivo/files/archivo-latin-wdth-normal.woff2") format("woff2-variations");
+}
+
 /* "Granite" design tokens. Contrast ratios checked against WCAG AA; see roadmap/ui-redesign.md. */
 @layer base {
   :root {
@@ -72,11 +83,18 @@
   h1,
   h2,
   h3 {
-    @apply font-display;
+    @apply font-condensed;
   }
 }
 
 @layer utilities {
+  /* Semi-condensed Archivo for headings, ticker and big prices. Archivo's word space shrinks
+     with the width axis, so widen it back a little. */
+  .font-condensed {
+    font-stretch: 75%;
+    word-spacing: 0.08em;
+  }
+
   .line-clamp-2 {
     overflow: hidden;
     display: -webkit-box;

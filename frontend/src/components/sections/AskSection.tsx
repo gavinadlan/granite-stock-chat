@@ -18,7 +18,7 @@ export function AskSection() {
 
   return (
     <section id="ask" aria-labelledby="ask-title" className="mx-auto max-w-[1248px] scroll-mt-4 px-4 py-16 sm:px-6 md:py-[88px]">
-      <h2 id="ask-title" className="mb-8 font-display text-[36px] font-bold leading-[1.05] tracking-[-0.02em] md:text-section">
+      <h2 id="ask-title" className="mb-8 font-condensed text-[36px] font-bold leading-[1.05] tracking-[-0.01em] md:text-section">
         What you can ask
       </h2>
       <div className="overflow-x-auto">

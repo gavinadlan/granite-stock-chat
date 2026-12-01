@@ -107,7 +107,7 @@ export function TickerStrip() {
   if (reduceMotion) {
     return (
       <section aria-label="Market quotes" className={cn(shell, 'overflow-x-auto')}>
-        <div className="dark mx-auto flex max-w-[1248px] items-center gap-7 whitespace-nowrap px-4 py-2.5 tabular-nums text-foreground sm:px-6">
+        <div className="dark mx-auto flex max-w-[1248px] items-center gap-7 whitespace-nowrap px-4 py-2.5 font-condensed tabular-nums text-foreground sm:px-6">
           <QuoteList quotes={quotes} />
           <div className="ml-auto">{note}</div>
         </div>
@@ -117,7 +117,7 @@ export function TickerStrip() {
 
   return (
     <section aria-label="Market quotes" className={cn(shell, 'group')}>
-      <div className="dark flex items-center gap-3 whitespace-nowrap py-2.5 pr-4 tabular-nums text-foreground sm:pr-6">
+      <div className="dark flex items-center gap-3 whitespace-nowrap py-2.5 pr-4 font-condensed tabular-nums text-foreground sm:pr-6">
         <div className={cn('min-w-0 flex-1 overflow-hidden', FADE)}>
           <div
             data-testid="ticker-track"

@@ -118,6 +118,7 @@ Sprint <N> selesai. Baca roadmap/<file-sprint>.md, cek setiap task terhadap kode
 | **UI-02** | Landing page dengan demo harga live, logo baru | 🤖🧠 | – | 🟡 kode di main (PR #3); uji manual dengan backend & Cognito asli belum tercatat |
 | **UI-03** | Chat & kartu data | 🤖🧠 | – | 🟡 kode di main (PR #3); uji manual dengan backend & Cognito asli belum tercatat |
 | **UI-04** | Landing v2: ticker live & panel jawaban ([mockup](../docs/design/landing-v2.html)) | 🤖🧠 | – | 🟡 kode di main (PR #3); uji manual belum tercatat |
+| **UI-05** | Tipografi Archivo variable ([ui-05-font.md](ui-05-font.md)) | 🤖🧠 | – | 🟡 PR terbuka; cek visual belum tercatat |
 | **S1-01** | Backend → TypeScript + esbuild + struktur baru | 🤖🧠 | 6 | ✅ |
 | **S1-02** | HTTP API + Cognito JWT authorizer + stage | 🤝🧠 | 4 | ☐ |
 | **S1-03** | Provider adapter + retry + circuit breaker | 🤖 | 6 | ☐ |

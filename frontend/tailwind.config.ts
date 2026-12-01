@@ -61,8 +61,8 @@ const config: Config = {
         down: "hsl(var(--down))",
       },
       fontFamily: {
-        sans: ["IBM Plex Sans", "ui-sans-serif", "system-ui", "sans-serif"],
-        display: ["IBM Plex Sans Condensed", "IBM Plex Sans", "ui-sans-serif", "system-ui", "sans-serif"],
+        // One variable family; headings narrow it with the `font-condensed` utility (index.css).
+        sans: ['"Archivo Variable"', "ui-sans-serif", "system-ui", "sans-serif"],
       },
       // Type scale: sm 14, base 16 (Tailwind defaults) + these. Also register new names in lib/utils.ts.
       fontSize: {
@@ -70,8 +70,8 @@ const config: Config = {
         heading: ["1.75rem", { lineHeight: "2.125rem" }], // 28
         display: ["2.75rem", { lineHeight: "3rem" }], // 44
         hero: ["4rem", { lineHeight: "4rem" }], // 64
-        section: ["3rem", { lineHeight: "1.05", letterSpacing: "-0.02em" }], // 48, landing h2 and mobile h1
-        mega: ["5.5rem", { lineHeight: "0.95", letterSpacing: "-0.025em" }], // 88, landing h1 on desktop
+        section: ["3rem", { lineHeight: "1.05", letterSpacing: "-0.01em" }], // 48, landing h2 and mobile h1
+        mega: ["5.5rem", { lineHeight: "0.95", letterSpacing: "-0.01em" }], // 88, landing h1 on desktop
       },
       borderRadius: {
         control: "6px",

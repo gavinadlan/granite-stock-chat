@@ -18,7 +18,7 @@ export function RulesSection() {
   return (
     <section id="rules" aria-labelledby="rules-title" className="scroll-mt-4 bg-band">
       <div className="dark mx-auto max-w-[1248px] px-4 py-16 text-foreground sm:px-6 md:py-[88px]">
-        <h2 id="rules-title" className="mb-12 max-w-[720px] font-display text-[36px] font-bold leading-[1.05] tracking-[-0.02em] md:text-section">
+        <h2 id="rules-title" className="mb-12 max-w-[720px] font-condensed text-[36px] font-bold leading-[1.05] tracking-[-0.01em] md:text-section">
           Three things StockAI will not do.
         </h2>
         <div className="grid gap-10 md:grid-cols-3">
