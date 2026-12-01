@@ -1,6 +1,9 @@
 // IBM watsonx.ai chat client (plain fetch, no SDK). Main chat provider.
 // Auth: the API key is exchanged for an IAM bearer token, cached in memory until 5 minutes before it expires.
 // Chat: POST {url}/ml/v1/text/chat with native tool calling (`tools` / `tool_calls`); see docs/AI.md.
+// Models are tried in order: a 429 (e.g. "consumption_limit_reached" on the shared free Granite pool) or a 5xx
+// moves on to the next model, never back to one that failed. The caller's signal bounds the total time.
+import { log } from '../lib/http';
 import { parseArguments, parseToolReply } from './tool-calls';
 import { LLMError, type LLMMessage, type LLMProvider, type LLMRequest, type LLMResponse, type ToolCall } from './types';
 
@@ -13,7 +16,8 @@ export interface WatsonxOptions {
   apiKey: string;
   projectId: string;
   url: string;
-  model: string;
+  /** Models in order of preference; at least one. */
+  models: string[];
   fetch?: typeof fetch;
   now?: () => number;
 }
@@ -26,7 +30,12 @@ interface WxToolCall {
 interface WxResponse {
   choices?: { message?: { content?: string | null; tool_calls?: WxToolCall[] }; finish_reason?: string }[];
   usage?: { prompt_tokens?: number; completion_tokens?: number };
+  /** e.g. license notices for non-IBM models. Logged once per model, never shown to users. */
+  system?: { warnings?: { message?: string; id?: string }[] };
 }
+
+/** Statuses that mean "this model cannot answer right now, another one might". */
+const tryNextModel = (status: number) => status === 429 || status >= 500;
 
 function toWxMessages(system: string, messages: LLMMessage[]): unknown[] {
   return [
@@ -50,7 +59,9 @@ function toWxMessages(system: string, messages: LLMMessage[]): unknown[] {
 }
 
 export function createWatsonx(opts: WatsonxOptions): LLMProvider {
+  if (!opts.models.length) throw new LLMError('config', 'watsonx needs at least one model');
   const doFetch = opts.fetch ?? fetch;
+  const warned = new Set<string>();
   const now = opts.now ?? Date.now;
   const base = opts.url.replace(/\/+$/, '');
   let token: { value: string; refreshAt: number } | null = null;
@@ -72,13 +83,13 @@ export function createWatsonx(opts: WatsonxOptions): LLMProvider {
     return token.value;
   }
 
-  async function chat(req: LLMRequest): Promise<LLMResponse> {
+  async function callModel(model: string, req: LLMRequest): Promise<Response> {
     const send = async (accessToken: string) =>
       doFetch(`${base}/ml/v1/text/chat?version=${API_VERSION}`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify({
-          model_id: opts.model,
+          model_id: model,
           project_id: opts.projectId,
           messages: toWxMessages(req.system, req.messages),
           ...(req.tools?.length
@@ -89,41 +100,70 @@ export function createWatsonx(opts: WatsonxOptions): LLMProvider {
         }),
         signal: req.signal,
       });
+    const res = await send(await getToken(req.signal));
+    if (res.status !== 401) return res;
+    // Token revoked or clock skew: fetch a fresh one once.
+    token = null;
+    return send(await getToken(req.signal));
+  }
 
+  function toResponse(model: string, body: WxResponse): LLMResponse {
+    const warnings = body.system?.warnings ?? [];
+    if (warnings.length && !warned.has(model)) {
+      warned.add(model);
+      log('info', 'watsonx system warnings', { model, warnings: warnings.map((w) => w.message ?? w.id) });
+    }
+    const message = body.choices?.[0]?.message;
+    if (!message) throw new LLMError('bad_response', `watsonx response from ${model} has no choices`);
+    const usage = { inputTokens: body.usage?.prompt_tokens ?? 0, outputTokens: body.usage?.completion_tokens ?? 0 };
+
+    if (message.tool_calls?.length) {
+      const toolCalls: ToolCall[] = [];
+      for (const c of message.tool_calls) {
+        const args = parseArguments(c.function?.arguments);
+        // A call with broken arguments is passed on with an empty object; tool validation then reports it to the model.
+        if (c.function?.name) toolCalls.push({ id: c.id || `call_${toolCalls.length}`, name: c.function.name, arguments: args ?? {} });
+      }
+      if (toolCalls.length) return { toolCalls, text: message.content || undefined, usage, model };
+    }
+    // Some models write calls as text (<tool_call>{...}</tool_call>) instead of tool_calls.
+    const parsed = parseToolReply(message.content ?? '');
+    if (parsed.kind === 'tools') return { toolCalls: parsed.calls, usage, model };
+    return { text: parsed.kind === 'final' ? parsed.text : undefined, usage, model };
+  }
+
+  async function chat(req: LLMRequest): Promise<LLMResponse> {
+    // Start at the model that answered the previous step of this request, so a failed model is not retried.
+    const from = Math.max(0, req.model ? opts.models.indexOf(req.model) : 0);
+    const failures: string[] = [];
     try {
-      let res = await send(await getToken(req.signal));
-      if (res.status === 401) {
-        // Token revoked or clock skew: fetch a fresh one once.
-        token = null;
-        res = await send(await getToken(req.signal));
+      for (const model of opts.models.slice(from)) {
+        const res = await callModel(model, req);
+        if (res.ok) return toResponse(model, (await res.json()) as WxResponse);
+        const code = await errorCode(res);
+        if (!tryNextModel(res.status)) throw new LLMError('http', `watsonx ${model} failed (HTTP ${res.status}${code ? ` ${code}` : ''})`, res.status);
+        failures.push(`${model}: HTTP ${res.status}${code ? ` ${code}` : ''}`);
+        log('info', 'watsonx model unavailable, trying next', { model, status: res.status, code });
       }
-      if (!res.ok) throw new LLMError('http', `watsonx chat failed (HTTP ${res.status})`, res.status);
-      const body = (await res.json()) as WxResponse;
-      const message = body.choices?.[0]?.message;
-      if (!message) throw new LLMError('bad_response', 'watsonx response has no choices');
-      const usage = { inputTokens: body.usage?.prompt_tokens ?? 0, outputTokens: body.usage?.completion_tokens ?? 0 };
-
-      if (message.tool_calls?.length) {
-        const toolCalls: ToolCall[] = [];
-        for (const c of message.tool_calls) {
-          const args = parseArguments(c.function?.arguments);
-          // A call with broken arguments is passed on with an empty object; tool validation then reports it to the model.
-          if (c.function?.name) toolCalls.push({ id: c.id || `call_${toolCalls.length}`, name: c.function.name, arguments: args ?? {} });
-        }
-        if (toolCalls.length) return { toolCalls, text: message.content || undefined, usage };
-      }
-      // Granite sometimes writes calls as text (<tool_call>{...}</tool_call>) instead of tool_calls.
-      const parsed = parseToolReply(message.content ?? '');
-      if (parsed.kind === 'tools') return { toolCalls: parsed.calls, usage };
-      return { text: parsed.kind === 'final' ? parsed.text : undefined, usage };
+      throw new LLMError('busy', `all watsonx models failed (${failures.join('; ')})`, 429);
     } catch (err) {
       if (err instanceof LLMError) throw err;
       if (err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError')) {
-        throw new LLMError('timeout', 'watsonx request aborted (deadline)');
+        throw new LLMError('timeout', `watsonx request aborted (deadline)${failures.length ? ` after ${failures.join('; ')}` : ''}`);
       }
       throw new LLMError('http', `watsonx request failed: ${err instanceof Error ? err.message : 'unknown error'}`);
     }
   }
 
-  return { name: 'watsonx', model: opts.model, chat };
+  return { name: 'watsonx', model: opts.models[0], chat };
+}
+
+/** watsonx error code from the body, e.g. "consumption_limit_reached"; for logs only. */
+async function errorCode(res: Response): Promise<string | undefined> {
+  try {
+    const body = (await res.json()) as { errors?: { code?: string }[]; code?: string };
+    return body.errors?.[0]?.code ?? body.code;
+  } catch {
+    return undefined;
+  }
 }

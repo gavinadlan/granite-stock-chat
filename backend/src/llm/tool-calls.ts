@@ -114,7 +114,7 @@ type Complete = (system: string, messages: LLMMessage[]) => Promise<{ text: stri
  * Run one JSON-protocol turn: ask, parse, re-prompt once when the JSON is broken.
  * When the repair also fails the reply has no text, and the orchestrator answers honestly that it could not.
  */
-export async function completeWithJsonTools(complete: Complete, req: LLMRequest): Promise<LLMResponse> {
+export async function completeWithJsonTools(complete: Complete, req: LLMRequest): Promise<Omit<LLMResponse, 'model'>> {
   if (!req.tools?.length) {
     const r = await complete(req.system, req.messages);
     const parsed = parseToolReply(r.text);

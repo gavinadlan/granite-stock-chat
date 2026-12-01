@@ -9,7 +9,8 @@ const usage = { inputTokens: 10, outputTokens: 5 };
 const calls = (...c: [string, Record<string, unknown>][]): ToolCall[] => c.map(([name, args], i) => ({ id: `c${i}`, name, arguments: args }));
 
 /** Scripted model: each step returns the next reply; every request is recorded. */
-function fakeLLM(script: (LLMResponse | ((req: LLMRequest) => LLMResponse))[]) {
+type Reply = Omit<LLMResponse, 'model'> & { model?: string };
+function fakeLLM(script: (Reply | ((req: LLMRequest) => Reply))[]) {
   const requests: LLMRequest[] = [];
   const llm: LLMProvider = {
     name: 'fake',
@@ -17,7 +18,7 @@ function fakeLLM(script: (LLMResponse | ((req: LLMRequest) => LLMResponse))[]) {
     chat: vi.fn(async (req: LLMRequest) => {
       requests.push({ ...req, messages: [...req.messages] });
       const next = script[Math.min(requests.length - 1, script.length - 1)];
-      return typeof next === 'function' ? next(req) : next;
+      return { model: 'fake-1', ...(typeof next === 'function' ? next(req) : next) };
     }),
   };
   return { llm, requests };
@@ -141,6 +142,17 @@ describe('runChat', () => {
     const { tools } = fakeTools();
     const { llm } = fakeLLM([{ usage }]);
     expect((await runChat({ messages: [user('what is the price of AAPL?')], llm, tools })).text).toMatch(/^Sorry, I couldn't/);
+  });
+
+  it('starts each step at the model that answered the previous one and reports the final model', async () => {
+    const { tools } = fakeTools();
+    const { llm, requests } = fakeLLM([
+      { toolCalls: calls(['get_quote', { symbol: 'BBCA' }]), usage, model: 'meta-llama/llama-3-3-70b-instruct' },
+      { text: 'BBCA Rp9.875.', usage, model: 'meta-llama/llama-3-3-70b-instruct' },
+    ]);
+    const r = await runChat({ messages: [user('harga BBCA')], llm, tools });
+    expect(requests.map((q) => q.model)).toEqual([undefined, 'meta-llama/llama-3-3-70b-instruct']);
+    expect(r.model).toBe('meta-llama/llama-3-3-70b-instruct');
   });
 
   it('propagates provider failures to the handler', async () => {

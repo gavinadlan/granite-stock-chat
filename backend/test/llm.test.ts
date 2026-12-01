@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadConfig } from '../src/lib/config';
 import { createProvider } from '../src/llm';
 import { transcript } from '../src/llm/replicate';
@@ -103,7 +103,7 @@ function setup(now: { t: number }) {
     return jsonResponse(chatBody({ content: 'ok' }));
   });
   const llm = createWatsonx({
-    apiKey: 'key', projectId: 'proj', url: 'https://us-south.ml.cloud.ibm.com/', model: 'ibm/granite-4-h-small',
+    apiKey: 'key', projectId: 'proj', url: 'https://us-south.ml.cloud.ibm.com/', models: ['ibm/granite-4-h-small'],
     fetch: fetchMock as unknown as typeof fetch, now: () => now.t,
   });
   const iamCalls = () => fetchMock.mock.calls.filter(([u]) => String(u).includes('iam')).length;
@@ -178,8 +178,82 @@ describe('watsonx provider', () => {
     await expect(llm.chat(req())).rejects.toMatchObject({ reason: 'http', status: 402 });
 
     fetchMock.mockImplementation(async () => { throw Object.assign(new Error('aborted'), { name: 'AbortError' }); });
-    await expect(createWatsonx({ apiKey: 'k', projectId: 'p', url: 'https://x', model: 'm', fetch: fetchMock as unknown as typeof fetch }).chat(req()))
+    await expect(createWatsonx({ apiKey: 'k', projectId: 'p', url: 'https://x', models: ['m'], fetch: fetchMock as unknown as typeof fetch }).chat(req()))
       .rejects.toMatchObject({ reason: 'timeout' });
+  });
+});
+
+describe('watsonx model fallback', () => {
+  const MODELS = ['ibm/granite-4-h-small', 'meta-llama/llama-3-3-70b-instruct', 'mistralai/mistral-small-3-1-24b-instruct-2503'];
+  const busy = () => jsonResponse({ errors: [{ code: 'consumption_limit_reached', message: 'limit' }], status_code: 429 }, 429);
+
+  /** Chat replies per model id; IAM always succeeds. Returns the model ids in call order. */
+  function fallbackSetup(byModel: Record<string, () => Response>) {
+    const asked: string[] = [];
+    const fetchMock = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      if (String(url).includes('iam')) return jsonResponse(tokenBody(2_000_000_000));
+      const model = JSON.parse(String(init?.body)).model_id as string;
+      asked.push(model);
+      return byModel[model]();
+    });
+    const llm = createWatsonx({ apiKey: 'k', projectId: 'p', url: 'https://x', models: MODELS, fetch: fetchMock as unknown as typeof fetch, now: () => 1_000_000_000_000 });
+    return { llm, asked };
+  }
+
+  beforeEach(() => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+  });
+
+  it('moves to the next model on 429 and on 5xx, in list order, once each', async () => {
+    const { llm, asked } = fallbackSetup({
+      [MODELS[0]]: busy,
+      [MODELS[1]]: () => jsonResponse({ errors: [{ code: 'internal' }] }, 503),
+      [MODELS[2]]: () => jsonResponse(chatBody({ content: 'ok' })),
+    });
+    const r = await llm.chat(req());
+    expect(asked).toEqual(MODELS);
+    expect(r).toMatchObject({ text: 'ok', model: MODELS[2] });
+  });
+
+  it('answers with the first model that works and reports it', async () => {
+    const { llm, asked } = fallbackSetup({ [MODELS[0]]: busy, [MODELS[1]]: () => jsonResponse(chatBody({ content: 'ok' })), [MODELS[2]]: busy });
+    expect((await llm.chat(req())).model).toBe(MODELS[1]);
+    expect(asked).toEqual(MODELS.slice(0, 2));
+  });
+
+  it('starts at the hinted model so a busy model is not asked again in the same request', async () => {
+    const { llm, asked } = fallbackSetup({ [MODELS[0]]: busy, [MODELS[1]]: () => jsonResponse(chatBody({ content: 'ok' })), [MODELS[2]]: busy });
+    await llm.chat(req({ model: MODELS[1] }));
+    expect(asked).toEqual([MODELS[1]]);
+    await llm.chat(req({ model: 'unknown-model' }));
+    expect(asked.slice(1)).toEqual(MODELS.slice(0, 2));
+  });
+
+  it('throws LLMError busy when every model is busy', async () => {
+    const { llm, asked } = fallbackSetup({ [MODELS[0]]: busy, [MODELS[1]]: busy, [MODELS[2]]: () => jsonResponse({}, 500) });
+    const err = await llm.chat(req()).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(LLMError);
+    expect(err).toMatchObject({ reason: 'busy' });
+    expect((err as Error).message).toContain('consumption_limit_reached');
+    expect(asked).toEqual(MODELS);
+  });
+
+  it('does not fall back on other client errors (400, 402, 404)', async () => {
+    for (const status of [400, 402, 404]) {
+      const { llm, asked } = fallbackSetup({ [MODELS[0]]: () => jsonResponse({}, status), [MODELS[1]]: () => jsonResponse(chatBody({ content: 'ok' })), [MODELS[2]]: busy });
+      await expect(llm.chat(req())).rejects.toMatchObject({ reason: 'http', status });
+      expect(asked).toEqual([MODELS[0]]);
+    }
+  });
+
+  it('logs system.warnings once per model and never puts them in the answer', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const withWarning = () => jsonResponse({ ...chatBody({ content: 'Jawaban.' }), system: { warnings: [{ message: 'This model is a Non-IBM Product governed by a third-party license' }] } });
+    const { llm } = fallbackSetup({ [MODELS[0]]: busy, [MODELS[1]]: withWarning, [MODELS[2]]: busy });
+    const first = await llm.chat(req());
+    await llm.chat(req());
+    expect(first.text).toBe('Jawaban.');
+    expect(log.mock.calls.filter(([line]) => String(line).includes('watsonx system warnings'))).toHaveLength(1);
   });
 });
 
@@ -189,5 +263,11 @@ describe('createProvider', () => {
     expect(createProvider(loadConfig({ STAGE: 't', WATSONX_API_KEY: 'k', WATSONX_PROJECT_ID: 'p', WATSONX_URL: 'https://us-south.ml.cloud.ibm.com' })).name).toBe('watsonx');
     expect(createProvider(loadConfig({ STAGE: 't', LLM_PROVIDER: 'replicate', REPLICATE_API_KEY: 'r' })).name).toBe('replicate');
     expect(() => loadConfig({ STAGE: 't', LLM_PROVIDER: 'openai' })).toThrow(/LLM_PROVIDER/);
+  });
+  it('reads LLM_MODELS as an ordered, comma separated list with Granite as the default', () => {
+    expect(loadConfig({ STAGE: 't', LLM_MODELS: ' ibm/granite-4-h-small, meta-llama/llama-3-3-70b-instruct ,,' }).LLM_MODELS)
+      .toEqual(['ibm/granite-4-h-small', 'meta-llama/llama-3-3-70b-instruct']);
+    expect(loadConfig({ STAGE: 't' }).LLM_MODELS).toEqual(['ibm/granite-4-h-small']);
+    expect(loadConfig({ STAGE: 't', LLM_MODELS: '' }).LLM_MODELS).toEqual(['ibm/granite-4-h-small']);
   });
 });

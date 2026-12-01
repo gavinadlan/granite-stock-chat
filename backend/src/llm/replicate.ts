@@ -21,8 +21,9 @@ export function createReplicate({ apiKey, model }: { apiKey: string; model: stri
   return {
     name: 'replicate',
     model,
-    chat: (req) =>
-      completeWithJsonTools(async (system, messages) => {
+    chat: async (req) => ({
+      model,
+      ...(await completeWithJsonTools(async (system, messages) => {
         const signal = req.signal ?? new AbortController().signal;
         try {
           const r = await runPrediction(
@@ -37,6 +38,7 @@ export function createReplicate({ apiKey, model }: { apiKey: string; model: stri
           }
           throw new LLMError('http', `Replicate request failed: ${err instanceof Error ? err.message : 'unknown error'}`);
         }
-      }, req),
+      }, req)),
+    }),
   };
 }

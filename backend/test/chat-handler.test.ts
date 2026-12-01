@@ -25,9 +25,9 @@ const parse = (res: { body: string }) => JSON.parse(res.body);
 beforeEach(() => {
   mocks.runChat.mockReset().mockResolvedValue({
     text: 'BBCA Rp9.875.', cards: [], usage: { inputTokens: 1, outputTokens: 2 },
-    language: 'id', steps: 2, toolTrace: [], promptVersion: 'v1',
+    language: 'id', steps: 2, toolTrace: [], promptVersion: 'v1', model: 'meta-llama/llama-3-3-70b-instruct',
   });
-  mocks.getProvider.mockReset().mockReturnValue({ name: 'fake', model: 'm', chat: vi.fn() });
+  mocks.getProvider.mockReset().mockReturnValue({ name: 'watsonx', model: 'ibm/granite-4-h-small', chat: vi.fn() });
   vi.spyOn(console, 'log').mockImplementation(() => {});
   vi.spyOn(console, 'error').mockImplementation(() => {});
 });
@@ -39,10 +39,13 @@ describe('POST /v1/chat', () => {
     expect(mocks.runChat).not.toHaveBeenCalled();
   });
 
-  it('returns { text, cards, usage } and nothing internal', async () => {
+  it('returns { text, cards, usage, meta } with the model that really answered, and nothing internal', async () => {
     const res = await handler(event(ok, { base64: true }));
     expect(res.statusCode).toBe(200);
-    expect(parse(res)).toEqual({ text: 'BBCA Rp9.875.', cards: [], usage: { inputTokens: 1, outputTokens: 2 } });
+    expect(parse(res)).toEqual({
+      text: 'BBCA Rp9.875.', cards: [], usage: { inputTokens: 1, outputTokens: 2 },
+      meta: { provider: 'watsonx', model: 'meta-llama/llama-3-3-70b-instruct' },
+    });
     expect(res.headers['Cache-Control']).toBe('no-store');
     expect(mocks.runChat.mock.calls[0][0].messages).toEqual(ok.messages);
   });
@@ -79,6 +82,14 @@ describe('POST /v1/chat', () => {
     const slow = await handler(event(ok));
     expect(slow.statusCode).toBe(504);
     expect(parse(slow).error.code).toBe('AI_TIMEOUT');
+  });
+
+  it('every model busy gives 503 AI_BUSY with the friendly message', async () => {
+    mocks.runChat.mockRejectedValueOnce(new LLMError('busy', 'all watsonx models failed (ibm/granite-4-h-small: HTTP 429 consumption_limit_reached)', 429));
+    const res = await handler(event(ok));
+    expect(res.statusCode).toBe(503);
+    expect(parse(res).error).toEqual({ code: 'AI_BUSY', message: 'Layanan AI sedang ramai, coba lagi sebentar.' });
+    expect(res.body).not.toMatch(/429|consumption|granite/);
   });
 
   it('missing provider credentials give the same friendly 503', async () => {

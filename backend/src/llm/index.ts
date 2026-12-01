@@ -13,7 +13,7 @@ export function createProvider(c: Config): LLMProvider {
   if (!c.WATSONX_API_KEY || !c.WATSONX_PROJECT_ID || !c.WATSONX_URL) {
     throw new LLMError('config', 'WATSONX_API_KEY, WATSONX_PROJECT_ID and WATSONX_URL must be set');
   }
-  return createWatsonx({ apiKey: c.WATSONX_API_KEY, projectId: c.WATSONX_PROJECT_ID, url: c.WATSONX_URL, model: c.WATSONX_MODEL });
+  return createWatsonx({ apiKey: c.WATSONX_API_KEY, projectId: c.WATSONX_PROJECT_ID, url: c.WATSONX_URL, models: c.LLM_MODELS });
 }
 
 let provider: LLMProvider | undefined;

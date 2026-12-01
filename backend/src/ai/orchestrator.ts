@@ -34,6 +34,8 @@ export interface ChatResult {
   steps: number;
   toolTrace: ToolTraceEntry[];
   promptVersion: string;
+  /** Model that wrote the final answer (a fallback model when the preferred one was busy). */
+  model: string;
 }
 
 /** Stable key so {"a":1,"b":2} and {"b":2,"a":1} count as the same call. */
@@ -78,8 +80,13 @@ export async function runChat({
   // Numbers the answer may use: this turn's tool results and what the user wrote.
   const sources: unknown[] = messages.filter((m) => m.role === 'user').map((m) => m.content);
 
+  // The model that answered last; the next step starts there, so a busy model is not asked again.
+  let model: string | undefined;
   const ask = async (withTools: boolean, sys = system) => {
-    const r = await llm.chat({ system: sys, messages: convo, tools: withTools ? specs : undefined, maxTokens: MAX_TOKENS, temperature: TEMPERATURE, signal });
+    const r = await llm.chat({
+      system: sys, messages: convo, tools: withTools ? specs : undefined, maxTokens: MAX_TOKENS, temperature: TEMPERATURE, signal, model,
+    });
+    model = r.model;
     usage.inputTokens += r.usage.inputTokens;
     usage.outputTokens += r.usage.outputTokens;
     return r;
@@ -128,5 +135,7 @@ export async function runChat({
     answer = `${answer}\n\n${GROUNDING_NOTE[language]}`;
   }
 
-  return { text: answer, cards: [...cards.values()], usage, language, steps, toolTrace, promptVersion: SYSTEM_PROMPT_VERSION };
+  return {
+    text: answer, cards: [...cards.values()], usage, language, steps, toolTrace, promptVersion: SYSTEM_PROMPT_VERSION, model: model ?? llm.model,
+  };
 }

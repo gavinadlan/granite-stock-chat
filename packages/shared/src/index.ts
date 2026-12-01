@@ -195,5 +195,7 @@ export const ChatResponseSchema = z.object({
   text: z.string(),
   cards: z.array(ChatCardSchema),
   usage: z.object({ inputTokens: z.number(), outputTokens: z.number() }),
+  /** Who answered: the UI shows the model, which may be a fallback (not Granite) when Granite is busy. */
+  meta: z.object({ provider: z.string(), model: z.string() }),
 });
 export type ChatResponse = z.infer<typeof ChatResponseSchema>;

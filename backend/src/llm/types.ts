@@ -26,6 +26,8 @@ export interface LLMRequest {
   maxTokens: number;
   temperature: number;
   signal?: AbortSignal;
+  /** Start with this model when the provider has a fallback list (the one that answered the previous step). */
+  model?: string;
 }
 
 export interface LLMUsage {
@@ -37,10 +39,13 @@ export interface LLMResponse {
   text?: string;
   toolCalls?: ToolCall[];
   usage: LLMUsage;
+  /** Model that actually produced this reply (may be a fallback model). */
+  model: string;
 }
 
 export interface LLMProvider {
   name: 'watsonx' | 'replicate' | 'fake';
+  /** Preferred model (first of the fallback list). */
   model: string;
   chat(req: LLMRequest): Promise<LLMResponse>;
 }
@@ -51,7 +56,8 @@ export interface LLMProvider {
  */
 export class LLMError extends Error {
   constructor(
-    readonly reason: 'config' | 'timeout' | 'http' | 'bad_response',
+    /** `busy`: every model in the fallback list was rate limited (429) or failing (5xx). */
+    readonly reason: 'config' | 'timeout' | 'http' | 'bad_response' | 'busy',
     message: string,
     readonly status?: number,
   ) {

@@ -20,7 +20,13 @@ const EnvSchema = z.object({
   WATSONX_PROJECT_ID: optionalSecret,
   // Regional endpoint, e.g. https://us-south.ml.cloud.ibm.com
   WATSONX_URL: z.string().url().optional().or(z.literal('').transform(() => undefined)),
-  WATSONX_MODEL: z.string().min(1).default('ibm/granite-4-h-small'),
+  // watsonx models in order of preference (SSM /stockai/{stage}/llm-models, comma separated). On 429/5xx the
+  // chat moves on to the next one: Granite on the free plan shares a small concurrency pool.
+  LLM_MODELS: z
+    .string()
+    .optional()
+    .transform((v) => (v ?? '').split(',').map((m) => m.trim()).filter(Boolean))
+    .transform((list) => (list.length ? list : ['ibm/granite-4-h-small'])),
   NEWS_API_KEY: optionalSecret,
   // DynamoDB table (serverless.yml). Unset in unit tests: the cache is then skipped.
   TABLE_NAME: z.string().optional().transform((v) => v || undefined),

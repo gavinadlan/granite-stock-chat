@@ -156,6 +156,8 @@ functions:
     environment:
       # watsonx | replicate. See docs/AI.md and docs/DEPLOYMENT.md#1-secrets.
       LLM_PROVIDER: ${ssm:/stockai/${sls:stage}/llm-provider}
+      # watsonx models in order of preference, comma separated; 429/5xx moves on to the next one.
+      LLM_MODELS: ${ssm:/stockai/${sls:stage}/llm-models}
       WATSONX_API_KEY: ${ssm:/stockai/${sls:stage}/watsonx-api-key}
       WATSONX_PROJECT_ID: ${ssm:/stockai/${sls:stage}/watsonx-project-id}
       WATSONX_URL: ${ssm:/stockai/${sls:stage}/watsonx-url}
