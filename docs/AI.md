@@ -7,7 +7,7 @@ client ── POST /v1/chat {messages} + JWT ──> handlers/chat.ts
             ai/orchestrator.ts  (max 4 tool steps, deadline 25 s)
               ├─ llm/ (watsonx | replicate)  ← system prompt v1 + history + tool specs
               └─ ai/tools.ts  → services/* (S1-04 cache) → Yahoo Finance / NewsAPI
-          <── { text, cards[], usage }
+          <── { text, cards[], usage, meta: { provider, model } }
 ```
 
 ## Code map
@@ -28,7 +28,16 @@ client ── POST /v1/chat {messages} + JWT ──> handlers/chat.ts
 
 ## Provider: IBM watsonx.ai
 
-- **Model:** `ibm/granite-4-h-small` (env `WATSONX_MODEL`, default in `lib/config.ts`).
+- **Models:** an ordered list from SSM `/stockai/<stage>/llm-models` (env `LLM_MODELS`, comma separated; default `ibm/granite-4-h-small`). Dev uses `ibm/granite-4-h-small, meta-llama/llama-3-3-70b-instruct, mistralai/mistral-small-3-1-24b-instruct-2503`.
+- **Model fallback:**
+  - On the free plan, Granite 4 H Small can answer `429` with code `consumption_limit_reached`. All free users share a pool of 10 concurrent requests. Llama 3.3 70B on the same account worked.
+  - On **429 or 5xx** the provider moves to the next model, and each model is asked at most once per step.
+  - The orchestrator passes the model that answered the previous step as `LLMRequest.model`, so later steps of the same request start there and never go back to a busy model.
+  - Other errors (400, 401 after one token refresh, 402, 404) do not fall back.
+  - All attempts share the request deadline (25 s).
+  - When every model fails, the endpoint answers `503 AI_BUSY` with "Layanan AI sedang ramai, coba lagi sebentar."
+- **Who answered:** the response has `meta.model`, the model that wrote the final answer. The UI shows it in small text under the answer ("Answered by …"), so a non-Granite answer is visible.
+- **`system.warnings`:** watsonx adds license notices for non-IBM models. These are logged once per model per Lambda container (`watsonx system warnings`) and never shown to users.
 - **Auth:** `POST https://iam.cloud.ibm.com/identity/token` (form `grant_type=urn:ibm:params:oauth:grant-type:apikey`, `apikey=...`). The token is cached in memory per Lambda container until 5 minutes before its `expiration` (epoch seconds). A 401 from the chat API drops the token and retries once.
 - **Chat:** `POST {WATSONX_URL}/ml/v1/text/chat?version=2026-10-28` with `model_id`, `project_id`, `messages`, `tools`, `max_completion_tokens` and `temperature`.
 
@@ -48,11 +57,11 @@ client ── POST /v1/chat {messages} + JWT ──> handlers/chat.ts
 - `watsonx.ts` parses that text with `parseToolReply`.
 - Broken arguments reach the tool as `{}`, so zod validation reports the error back to the model.
 
-**Not yet verified:**
-- whether `ibm/granite-4-h-small` is in the watsonx.ai catalogue of your region and on the Lite plan. IBM's model list pages did not render for automated reading;
-- the exact error body of the API.
+**Verified in a real test (2026-12):**
+- Granite 4 H Small answers on the free plan but can return 429 `consumption_limit_reached`.
+- `meta-llama/llama-3-3-70b-instruct` answers on the same account.
 
-Check both on the first manual test (see below). If the model is not available, set `WATSONX_MODEL` in `serverless.yml` to an available Granite instruct model.
+Hence the model fallback list. The other models also receive `tools`. Mistral's tool calling through this API was not tested; if one model ignores `tools`, it can still answer with `<tool_call>` text, which the parser accepts.
 
 ## Provider: Replicate (fallback)
 
@@ -95,23 +104,25 @@ There is no `get_projection` until S1-08 provides a computed projection.
 |---|---|---|---|
 | No/invalid JWT | 401 | Sign in to use this feature. | – |
 | Invalid body | 400 / 413 | field errors | – |
-| Provider not configured, 4xx/5xx (e.g. 402) | 503 `PROVIDER_UNAVAILABLE` | The AI service is unavailable right now. Please try again in a moment. | reason, status, provider message |
+| Every model busy (429/5xx) | 503 `AI_BUSY` | Layanan AI sedang ramai, coba lagi sebentar. | each model's status and code |
+| Provider not configured, other 4xx (e.g. 402) | 503 `PROVIDER_UNAVAILABLE` | The AI service is unavailable right now. Please try again in a moment. | reason, status, provider message |
 | Deadline (25 s) | 504 `AI_TIMEOUT` | The AI service took too long to answer. … | reason |
 | A tool fails | 200 | the model explains it (tool error result) | tool name + error |
 
-The frontend falls back to the old keyword routing **only** on 503 (TODO: remove in S2c). The projection endpoint uses the same friendly messages; it no longer shows "HTTP 402".
+The frontend falls back to the old keyword routing **only** on 503, which includes `AI_BUSY` (TODO: remove in S2c). The projection endpoint uses the same friendly messages; it no longer shows "HTTP 402".
 
 ## Configuration
 
 | Env (chat function) | SSM parameter |
 |---|---|
 | `LLM_PROVIDER` | `/stockai/<stage>/llm-provider` (String: `watsonx` or `replicate`) |
+| `LLM_MODELS` | `/stockai/<stage>/llm-models` (String, comma separated, in order of preference) |
 | `WATSONX_API_KEY` | `/stockai/<stage>/watsonx-api-key` (SecureString) |
 | `WATSONX_PROJECT_ID` | `/stockai/<stage>/watsonx-project-id` (String) |
 | `WATSONX_URL` | `/stockai/<stage>/watsonx-url` (String, e.g. `https://us-south.ml.cloud.ibm.com`) |
 | `REPLICATE_API_KEY`, `NEWS_API_KEY` | existing parameters |
 
-All four new parameters must exist before `serverless deploy`/`package`, even when `LLM_PROVIDER=replicate`. Commands: [DEPLOYMENT.md](DEPLOYMENT.md#1-secrets).
+All five new parameters must exist before `serverless deploy`/`package`, even when `LLM_PROVIDER=replicate`. Commands: [DEPLOYMENT.md](DEPLOYMENT.md#1-secrets).
 
 ## Manual test
 
@@ -121,7 +132,7 @@ All four new parameters must exist before `serverless deploy`/`package`, even wh
    curl -sS -X POST "$API/v1/chat" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
      -d '{"messages":[{"role":"user","content":"bandingkan BBCA dan BBRI"}]}' | jq '{text, cards: [.cards[].type], usage}'
    ```
-3. Check the CloudWatch log line `"message":"chat"`. It should show `provider: "watsonx"`, the tools called, `steps` and usage. A 503 means the log has `chat: LLM provider failed` with the provider status.
+3. Check the CloudWatch log line `"message":"chat"`. It should show `provider: "watsonx"`, `model` (the model that answered) next to `preferredModel`, the tools called, `steps` and usage. `watsonx model unavailable, trying next` lines show each fallback with its status and code. A 503 means the log has `chat: LLM provider failed` with the provider status.
 4. In the UI (/chat), check:
    - "harga BBCA" gives one quote card;
    - "kalau TLKM gimana?" uses the context;

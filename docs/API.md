@@ -311,15 +311,17 @@ curl -X POST "$API/v1/chat" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: 
 {
   "text": "TLKM di Rp2.730, naik 0,7% (Yahoo Finance, 27 Nov 2026 16:00 WIB, data tertunda).",
   "cards": [{ "type": "quote", "data": { "symbol": "TLKM.JK", "price": 2730, "currency": "IDR", "source": "Yahoo Finance", "asOf": "2026-11-27T09:00:00.000Z" } }],
-  "usage": { "inputTokens": 1830, "outputTokens": 64 }
+  "usage": { "inputTokens": 1830, "outputTokens": 64 },
+  "meta": { "provider": "watsonx", "model": "ibm/granite-4-h-small" }
 }
 ```
 
 `cards[].type` is `quote`, `technicals`, `history` or `news`, and `data` is the matching endpoint response
-unchanged (`news` adds `symbol` or `query`). `Cache-Control: no-store`.
+unchanged (`news` adds `symbol` or `query`). `meta.model` is the model that actually answered; it can be a
+fallback model (e.g. Llama) when Granite is busy. `Cache-Control: no-store`.
 
-**Errors**: `400` invalid body, `401` no token, `503 PROVIDER_UNAVAILABLE` when the AI provider is down or
-not configured, `504 AI_TIMEOUT` when the answer takes longer than 25 s. Messages never contain provider
+**Errors**: `400` invalid body, `401` no token, `503 AI_BUSY` when every model in the fallback list is
+busy (429/5xx), `503 PROVIDER_UNAVAILABLE` when the AI provider is down or not configured, `504 AI_TIMEOUT` when the answer takes longer than 25 s. Messages never contain provider
 details such as status codes.
 
 ---

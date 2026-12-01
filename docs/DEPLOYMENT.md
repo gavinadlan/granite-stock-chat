@@ -51,8 +51,9 @@ API keys are **never** stored in the repo or in the frontend bundle. Each stage 
 | `/stockai/<stage>/watsonx-project-id` | watsonx.ai project id (String) |
 | `/stockai/<stage>/watsonx-url` | watsonx.ai regional URL (String), e.g. `https://us-south.ml.cloud.ibm.com` |
 | `/stockai/<stage>/llm-provider` | Chat provider (String): `watsonx` or `replicate` |
+| `/stockai/<stage>/llm-models` | watsonx models in order of preference (String, comma separated) |
 
-The four chat parameters must exist before any deploy or `serverless package`. Create them without the value
+The five chat parameters must exist before any deploy or `serverless package`. Create them without the value
 ever appearing in your shell history (`read -rs` prompts silently):
 ```bash
 STAGE=dev
@@ -64,6 +65,9 @@ aws ssm put-parameter --region us-east-1 --type String --overwrite \
   --name "/stockai/$STAGE/watsonx-url" --value "https://us-south.ml.cloud.ibm.com"
 aws ssm put-parameter --region us-east-1 --type String --overwrite \
   --name "/stockai/$STAGE/llm-provider" --value "watsonx"
+aws ssm put-parameter --region us-east-1 --type String --overwrite \
+  --name "/stockai/$STAGE/llm-models" \
+  --value "ibm/granite-4-h-small,meta-llama/llama-3-3-70b-instruct,mistralai/mistral-small-3-1-24b-instruct-2503"
 ```
 
 Create or rotate a secret:
