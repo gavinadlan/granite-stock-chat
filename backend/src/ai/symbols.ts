@@ -36,3 +36,36 @@ export function normalizeSymbol(input: string): string {
   const upper = (lower || raw).toUpperCase().replace(/\s+/g, '');
   return IDX_TICKERS.has(upper) ? `${upper}.JK` : upper;
 }
+
+// All-caps words that are not tickers (indicators, currencies, filler).
+const NOT_TICKERS = new Set(
+  `I A AI OK US USA PT TBK RSI MACD SMA EMA ATH YTD IPO ETF EPS PER PBV ROE DER USD IDR EUR JPY SGD IDX NYSE
+   BEI OJK BI CEO CFO GDP CPI FED API PDF`.split(/\s+/),
+);
+
+const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// Longest names first so "bank central asia" wins over "bca" inside other text.
+const ALIAS_PATTERN = new RegExp(`(?:^|[^a-z0-9&])(${Object.keys(ALIASES).sort((a, b) => b.length - a.length).map(escape).join('|')})(?=$|[^a-z0-9&])`, 'g');
+
+/**
+ * Stocks a message clearly names, as Yahoo symbols: IDX tickers in any case ("bbca"), suffixed tickers
+ * ("BBCA.JK", "BRK-B"), all-caps tickers ("NVDA's"), and known company names ("Telkom", "apple").
+ * Used to decide whether the model must call a tool; empty for messages like "halo".
+ */
+export function findSymbols(text: string): string[] {
+  const found = new Set<string>();
+  for (const m of text.toLowerCase().matchAll(ALIAS_PATTERN)) found.add(ALIASES[m[1]]);
+  for (const m of text.matchAll(/\b([A-Za-z]{1,5})(?:([.-])([A-Za-z]{1,2}))?\b/g)) {
+    const [token, base, sep, suffix] = m;
+    const upperBase = base.toUpperCase();
+    if (sep) {
+      if (/^[A-Z]+$/.test(base) || suffix.toLowerCase() === 'jk') found.add(token.toUpperCase());
+    } else if (IDX_TICKERS.has(upperBase)) {
+      found.add(`${upperBase}.JK`);
+    } else if (base === upperBase && base.length >= 2 && !NOT_TICKERS.has(base) && !ALIASES[base.toLowerCase()]) {
+      // All-caps word that is not a known name (BCA is handled above as an alias of BBCA.JK).
+      found.add(base);
+    }
+  }
+  return [...found];
+}

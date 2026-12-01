@@ -5,7 +5,7 @@
 ```
 client ── POST /v1/chat {messages} + JWT ──> handlers/chat.ts
             ai/orchestrator.ts  (max 4 tool steps, deadline 25 s)
-              ├─ llm/ (watsonx | replicate)  ← system prompt v2 + history + tool specs
+              ├─ llm/ (watsonx | replicate)  ← system prompt v3 + history + tool specs
               └─ ai/tools.ts  → services/* (S1-04 cache) → Yahoo Finance / NewsAPI
           <── { text, cards[], usage, meta: { provider, model } }
 ```
@@ -21,7 +21,7 @@ client ── POST /v1/chat {messages} + JWT ──> handlers/chat.ts
 | `backend/src/llm/index.ts` | Picks the provider from `LLM_PROVIDER` (once per cold start) |
 | `backend/src/ai/tools.ts` | Tool registry: zod args, calls services, cards + compact summaries |
 | `backend/src/ai/symbols.ts` | "bca" / "Telkom" / "apple" / "BBRI" → BBCA.JK / TLKM.JK / AAPL / BBRI.JK |
-| `backend/src/ai/prompts/system.ts` | `SYSTEM_PROMPT_VERSION = 'v2'`, numbered rules, reply language as the last line |
+| `backend/src/ai/prompts/system.ts` | `SYSTEM_PROMPT_VERSION = 'v3'`, numbered rules, reply language as the last line |
 | `backend/src/ai/format.ts` | id/en number formats for the `formatted` block of tool results |
 | `backend/src/ai/guardrails.ts` | Language detection, `<tool_result>` delimiters, number post-check |
 | `backend/src/ai/orchestrator.ts` | The tool loop |
@@ -77,8 +77,14 @@ Broken JSON is re-prompted once, and after that the orchestrator answers honestl
 
 ## Orchestrator
 
-1. **Prompt:** system prompt v2, then the client history (at most 12 messages, 2000 chars each, text only: earlier tool results are never resent). The language comes from the **last user message only**, and the prompt's last line is `Reply in <language>, … even if earlier messages use another language.`
+1. **Prompt:** system prompt v3, then the client history (at most 12 messages, 2000 chars each, text only: earlier tool results are never resent). The language comes from the **last user message only**, and the prompt's last line is `Reply in <language>, … even if earlier messages use another language.`
 2. **Up to 4 steps:** model with tools → tool calls run **in parallel** (identical calls are run once per request) → results go back as `role: tool` messages wrapped in `<tool_result name="...">...</tool_result>`.
+2b. **Forced tool step:**
+   - Trigger: the last user message names a stock and the model's **first** step calls no tool. A stock counts as named when `findSymbols` in `ai/symbols.ts` finds an IDX ticker in any case, an all-caps ticker, a suffixed ticker or a known company name.
+   - The orchestrator then repeats that step once with `toolChoice: 'required'` and a system note: "The user's last message names BBCA.JK. Call the matching tool … Do not ask for a ticker."
+   - If the model still answers without tools, that answer is used.
+   - Logged as metric `ForcedToolCall`, and as `forcedTool` in the `chat` log line.
+   - Messages without a stock ("halo", "apa itu RSI?") are never forced.
 3. **Final turn:** if the model still wants tools after 4 steps, one last turn runs without tools.
 4. **Cards:** one per item (quote per symbol, history per symbol and range, news per symbol or query).
 5. **Post-check:** numbers with 3 or more digits in the answer must match a tool value of **this turn** or a number the user wrote. Earlier assistant answers do not count, so a volume quoted in a previous turn and reused for another stock is flagged. Matching allows rounding to the digits shown, en/id number formats, and thousand/million/billion abbreviations. Otherwise a note is appended and a `HallucinationSuspect` metric line is logged.
@@ -96,6 +102,27 @@ Broken JSON is re-prompted once, and after that the orchestrator answers honestl
 There is no `get_projection` until S1-08 provides a computed projection.
 
 Every tool result except news has a `formatted` block in the answer's language: Indonesian `Rp6.075`, `+2,10%`, `143,2 jt`; English `$164.45`, `+2.10%`, `143.2M`. The model is told to copy these strings rather than format numbers itself.
+
+### System prompt v3 (regression fix)
+
+v2 dropped v1's "call a tool first" and had no ticker hints. In a live test, "harga BBCA" was answered "Anda harus menyebutkan kode saham" without any tool call. v3 adds two rules on top of v2:
+1. **Call tools first** for any question about a stock, company, index, price, indicator, performance or news.
+2. **Tickers:**
+   - IDX tickers work without `.JK` (BBCA, BBRI, TLKM), and company names (BCA, Telkom, Apple) are mapped by the tools.
+   - Never ask for a ticker when a stock is named in the last message or earlier in the conversation; ask back only when no stock can be recognised at all.
+
+The forced tool step above is the server-side safety net for this rule.
+
+**Findings: forcing a tool call on watsonx** (checked 2026-12-02)
+
+| Option | What the docs say | Use |
+|---|---|---|
+| `tool_choice_option` | `none` / `auto` (default) / `required` (IBM API reference, text/chat). IBM's Node SDK type comment says "`auto` and `required` are not yet supported". | We send `"required"` on the forced step. If the model answers **400**, the request is sent once more without it and the system note alone asks for the tool (log: `watsonx rejected tool_choice_option=required`). |
+| `tool_choice` | `{"type":"function","function":{"name":"…"}}` forces **one named** tool. Only one of `tool_choice` / `tool_choice_option` may be set. | Not used: the server cannot know whether the question needs a quote, history or news. |
+
+Replicate (JSON tool protocol) ignores `toolChoice`; the system note still asks for the tool.
+
+Not yet verified live: whether `granite-4-h-small` accepts `tool_choice_option: "required"` or answers 400. The log line above shows which happened.
 
 ### System prompt v2 (S2a-polish)
 

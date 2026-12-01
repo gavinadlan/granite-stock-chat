@@ -6,6 +6,7 @@ import { log } from '../lib/http';
 import type { LLMMessage, LLMProvider, LLMUsage, ToolCall } from '../llm/types';
 import { detectLanguage, findUngroundedNumbers, GROUNDING_NOTE, wrapToolResult, type Language } from './guardrails';
 import { SYSTEM_PROMPT_VERSION, systemPrompt } from './prompts/system';
+import { findSymbols } from './symbols';
 import { executeToolCall, toolSpecs, TOOLS, type Tool, type ToolExecution } from './tools';
 
 export const MAX_STEPS = 4;
@@ -35,6 +36,8 @@ export interface ChatResult {
   promptVersion: string;
   /** Model that wrote the final answer (a fallback model when the preferred one was busy). */
   model: string;
+  /** The first step named a stock but called no tool, so it was asked again with tools required. */
+  forcedTool: boolean;
 }
 
 /** Stable key so {"a":1,"b":2} and {"b":2,"a":1} count as the same call. */
@@ -82,9 +85,9 @@ export async function runChat({
 
   // The model that answered last; the next step starts there, so a busy model is not asked again.
   let model: string | undefined;
-  const ask = async (withTools: boolean, sys = system) => {
+  const ask = async (withTools: boolean, sys = system, toolChoice?: 'required') => {
     const r = await llm.chat({
-      system: sys, messages: convo, tools: withTools ? specs : undefined, maxTokens: MAX_TOKENS, temperature: TEMPERATURE, signal, model,
+      system: sys, messages: convo, tools: withTools ? specs : undefined, maxTokens: MAX_TOKENS, temperature: TEMPERATURE, signal, model, toolChoice,
     });
     model = r.model;
     usage.inputTokens += r.usage.inputTokens;
@@ -103,12 +106,22 @@ export async function runChat({
     return res;
   };
 
+  // Stocks named in the question: then the answer needs data, and a first step without tools is retried once.
+  const mentioned = findSymbols(lastUser);
+  let forcedTool = false;
+
   let text: string | undefined;
   let answered = false;
   let steps = 0;
   while (steps < MAX_STEPS) {
     steps++;
-    const r = await ask(true);
+    let r = await ask(true);
+    if (steps === 1 && !r.toolCalls?.length && mentioned.length && specs.length) {
+      forcedTool = true;
+      log('info', 'metric', { metric: 'ForcedToolCall', value: 1 });
+      // Same step again, tools required; if the model still answers without tools, that answer is used.
+      r = await ask(true, systemPrompt({ language, now, mentioned }), 'required');
+    }
     if (!r.toolCalls?.length) {
       text = r.text;
       answered = true;
@@ -136,6 +149,6 @@ export async function runChat({
   }
 
   return {
-    text: answer, cards: [...cards.values()], usage, language, steps, toolTrace, promptVersion: SYSTEM_PROMPT_VERSION, model: model ?? llm.model,
+    text: answer, cards: [...cards.values()], usage, language, steps, toolTrace, promptVersion: SYSTEM_PROMPT_VERSION, model: model ?? llm.model, forcedTool,
   };
 }

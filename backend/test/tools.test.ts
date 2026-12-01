@@ -7,7 +7,7 @@ vi.mock('../src/services/technicals', () => ({ technicals: services.technicals }
 vi.mock('../src/services/history', () => ({ history: services.history }));
 vi.mock('../src/services/news', () => ({ news: services.news }));
 
-import { normalizeSymbol } from '../src/ai/symbols';
+import { findSymbols, normalizeSymbol } from '../src/ai/symbols';
 import { executeToolCall, summarizeHistory, toolSpecs, TOOLS } from '../src/ai/tools';
 
 const quoteOf = (symbol: string, price = 100) => ({
@@ -27,6 +27,22 @@ describe('normalizeSymbol', () => {
     ['Telkom', 'TLKM.JK'], ['saham telkom', 'TLKM.JK'], ['apple', 'AAPL'], ['Apple Inc.', 'AAPL'], ['aapl', 'AAPL'],
     ['IHSG', '^JKSE'], ['intc', 'INTC'], ['brk-b', 'BRK-B'],
   ])('%s -> %s', (input, expected) => expect(normalizeSymbol(input)).toBe(expected));
+});
+
+describe('findSymbols', () => {
+  it.each([
+    ['harga BBCA', ['BBCA.JK']],
+    ['harga bbca sekarang', ['BBCA.JK']],
+    ['kalau TLKM gimana?', ['TLKM.JK']],
+    ["What is NVDA's RSI?", ['NVDA']],
+    ['bandingkan BCA dan BBRI', ['BBCA.JK', 'BBRI.JK']],
+    ['saham Telkom naik?', ['TLKM.JK']],
+    ['how is apple doing', ['AAPL']],
+    ['harga BBCA.JK dan BRK-B', ['BBCA.JK', 'BRK-B']],
+  ])('%s -> %j', (text, expected) => expect(findSymbols(text).sort()).toEqual([...expected].sort()));
+
+  it.each(['halo', 'apa itu RSI dan MACD?', 'I want to learn about IPO and ETF', 'terima kasih ya', 'What can you do?'])('%s -> none', (text) =>
+    expect(findSymbols(text)).toEqual([]));
 });
 
 describe('tool registry', () => {

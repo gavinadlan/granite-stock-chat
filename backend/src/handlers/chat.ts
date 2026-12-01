@@ -17,7 +17,7 @@ export const handler = httpHandler(
       // Metadata only: no user text, no answer text.
       log('info', 'chat', {
         requestId, provider: llm.name, model: result.model, preferredModel: llm.model, promptVersion: result.promptVersion, language: result.language,
-        steps: result.steps, cards: result.cards.length, usage: result.usage,
+        steps: result.steps, forcedTool: result.forcedTool, cards: result.cards.length, usage: result.usage,
         tools: result.toolTrace.map((t) => ({ name: t.name, ok: t.ok, cached: t.cached, ms: t.ms })),
       });
       const response: ChatResponse = {

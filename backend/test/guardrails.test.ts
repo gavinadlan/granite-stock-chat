@@ -62,6 +62,20 @@ describe('system prompt v2', () => {
     expect(p).not.toMatch(/UTC\)/);
   });
 
+  it('regression (v3): tools are called first and tickers are never asked for when a stock is named', () => {
+    const p = systemPrompt({ language: 'id', now });
+    expect(p).toMatch(/1\. Call tools first: for any question about a stock, company, index, price/);
+    expect(p).toMatch(/IDX tickers may be written without "\.JK" \(BBCA, BBRI, TLKM\)/);
+    expect(p).toMatch(/company names \(BCA, Telkom, Apple\)/);
+    expect(p).toMatch(/Never ask for a ticker when a stock is named in the last message or earlier in the conversation/);
+  });
+
+  it('the forced step names the stocks before the language line', () => {
+    const lines = systemPrompt({ language: 'id', now, mentioned: ['BBCA.JK', 'TLKM.JK'] }).trim().split('\n');
+    expect(lines.at(-3)).toBe("The user's last message names BBCA.JK, TLKM.JK. Call the matching tool for it now (for example get_quote for a price) before you answer. Do not ask for a ticker.");
+    expect(lines.at(-1)).toMatch(/^Reply in Indonesian/);
+  });
+
   it('final turn forbids tools and still ends with the language line', () => {
     const p = systemPrompt({ language: 'en', now, finalTurn: true });
     expect(p).toContain('Do not call tools.');

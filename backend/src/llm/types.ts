@@ -28,6 +28,8 @@ export interface LLMRequest {
   signal?: AbortSignal;
   /** Start with this model when the provider has a fallback list (the one that answered the previous step). */
   model?: string;
+  /** 'required': the model must call at least one tool (watsonx `tool_choice_option`). Default: the model decides. */
+  toolChoice?: 'auto' | 'required';
 }
 
 export interface LLMUsage {

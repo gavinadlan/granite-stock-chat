@@ -91,6 +91,16 @@ export function createWatsonx(opts: WatsonxOptions): LLMProvider {
   }
 
   async function callModel(model: string, req: LLMRequest): Promise<Response> {
+    const required = req.toolChoice === 'required' && !!req.tools?.length;
+    const res = await callModelOnce(model, req, required);
+    if (res.status !== 400 || !required) return res;
+    // tool_choice_option "required" is documented, but IBM's SDK notes it as not yet supported everywhere:
+    // if this model rejects it, ask once more without it (the orchestrator's system note still asks for a tool).
+    log('info', 'watsonx rejected tool_choice_option=required, retrying without', { model });
+    return callModelOnce(model, req, false);
+  }
+
+  async function callModelOnce(model: string, req: LLMRequest, required: boolean): Promise<Response> {
     const send = async (accessToken: string) =>
       doFetch(`${base}/ml/v1/text/chat?version=${API_VERSION}`, {
         method: 'POST',
@@ -102,6 +112,7 @@ export function createWatsonx(opts: WatsonxOptions): LLMProvider {
           ...(req.tools?.length
             ? { tools: req.tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } })) }
             : {}),
+          ...(required ? { tool_choice_option: 'required' } : {}),
           max_completion_tokens: req.maxTokens,
           temperature: req.temperature,
         }),

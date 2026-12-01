@@ -124,6 +124,54 @@ describe('runChat', () => {
     expect(log.mock.calls.some(([line]) => String(line).includes('"metric":"HallucinationSuspect"'))).toBe(true);
   });
 
+  it('"harga BBCA" without a tool call in step 1: the step is repeated with tools required, and the card appears', async () => {
+    const { tools, run } = fakeTools();
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const { llm, requests } = fakeLLM([
+      { text: 'Anda harus menyebutkan kode saham.', usage },
+      (req) => (req.toolChoice === 'required' ? { toolCalls: calls(['get_quote', { symbol: 'BBCA' }]), usage } : { text: 'never', usage }),
+      { text: 'BBCA di Rp9.875.', usage },
+    ]);
+    const r = await runChat({ messages: [user('harga BBCA')], llm, tools });
+
+    expect(requests).toHaveLength(3);
+    expect(requests[0].toolChoice).toBeUndefined();
+    expect(requests[1].toolChoice).toBe('required');
+    expect(requests[1].system).toContain("The user's last message names BBCA.JK. Call the matching tool");
+    expect(requests[1].system.trim().split('\n').pop()).toMatch(/^Reply in Indonesian/);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(r.cards.map((c) => c.type === 'quote' && c.data.symbol)).toEqual(['BBCA.JK']);
+    expect(r.text).toBe('BBCA di Rp9.875.');
+    expect(r.forcedTool).toBe(true);
+    expect(r.text).not.toContain('kode saham');
+    expect(log.mock.calls.some(([line]) => String(line).includes('"metric":"ForcedToolCall"'))).toBe(true);
+  });
+
+  it('"halo" names no stock: no forced tool call', async () => {
+    const { tools, run } = fakeTools();
+    const { llm, requests } = fakeLLM([{ text: 'Halo! Saya bisa bantu cek harga dan analisis saham.', usage }]);
+    const r = await runChat({ messages: [user('halo')], llm, tools });
+    expect(requests).toHaveLength(1);
+    expect(run).not.toHaveBeenCalled();
+    expect(r.forcedTool).toBe(false);
+  });
+
+  it('forces at most once: if the model still calls no tool, its answer is used', async () => {
+    const { tools } = fakeTools();
+    const { llm, requests } = fakeLLM([{ text: 'first', usage }, { text: 'Data BBCA sedang tidak bisa diambil.', usage }]);
+    const r = await runChat({ messages: [user('harga BBCA')], llm, tools });
+    expect(requests).toHaveLength(2);
+    expect(r.text).toBe('Data BBCA sedang tidak bisa diambil.');
+  });
+
+  it('only the first step is forced: a final answer after tools is not', async () => {
+    const { tools } = fakeTools();
+    const { llm, requests } = fakeLLM([{ toolCalls: calls(['get_quote', { symbol: 'BBCA' }]), usage }, { text: 'BBCA di Rp9.875.', usage }]);
+    const r = await runChat({ messages: [user('harga BBCA')], llm, tools });
+    expect(requests.map((q) => q.toolChoice)).toEqual([undefined, undefined]);
+    expect(r.forcedTool).toBe(false);
+  });
+
   it('a failing tool reaches the model as an error result, so it can answer honestly', async () => {
     const { tools } = fakeTools();
     const { llm, requests } = fakeLLM([

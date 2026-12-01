@@ -150,6 +150,25 @@ describe('watsonx provider', () => {
     expect(body.messages[3]).toEqual({ role: 'tool', tool_call_id: 'c1', content: 'data' });
   });
 
+  it('sends tool_choice_option "required" when asked, and retries once without it if the model rejects it (400)', async () => {
+    const { llm, fetchMock } = setup({ t: 1_000_000_000_000 });
+    const bodies: Record<string, unknown>[] = [];
+    fetchMock.mockImplementation(async (url: string | URL | Request, init?: RequestInit) => {
+      if (String(url).includes('iam')) return jsonResponse(tokenBody(2_000_000_000));
+      const body = JSON.parse(String(init?.body));
+      bodies.push(body);
+      return body.tool_choice_option ? jsonResponse({ errors: [{ code: 'invalid_request' }] }, 400) : jsonResponse(chatBody({ content: 'ok' }));
+    });
+    vi.spyOn(console, 'log').mockImplementationOnce(() => {});
+    const r = await llm.chat(req({ toolChoice: 'required' }));
+    expect(bodies.map((b) => b.tool_choice_option)).toEqual(['required', undefined]);
+    expect(r.text).toBe('ok');
+
+    bodies.length = 0;
+    await llm.chat(req({ toolChoice: 'required', tools: undefined }));
+    expect(bodies.map((b) => b.tool_choice_option)).toEqual([undefined]);
+  });
+
   it('parses native tool_calls (arguments as a JSON string) and usage', async () => {
     const { llm, fetchMock } = setup({ t: 1_000_000_000_000 });
     fetchMock.mockImplementation(async (url: string | URL | Request) =>
