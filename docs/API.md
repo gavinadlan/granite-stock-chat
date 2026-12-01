@@ -43,6 +43,8 @@ Both paths run the same handler and return the same body and query parameters.
 | `GET /v1/news` | `GET /market-news` | Public |
 | `GET /v1/health` | `GET /health` | Public |
 | `POST /v1/chat` | (none) | Cognito JWT |
+| `GET/PATCH/DELETE /v1/conversations…` | (none) | Cognito JWT |
+| `GET /v1/me/usage` | (none) | Cognito JWT |
 
 Response shapes are defined as zod schemas in `packages/shared/src/index.ts`.
 
@@ -297,22 +299,25 @@ services above; the model only explains. Design, providers and guardrails: [AI.m
 
 **Endpoint**: `POST /v1/chat`
 
-**Body** (`ChatRequestSchema`): `messages`, newest last, 1 to 12 items, `role` `user` | `assistant`,
-`content` 1 to 2000 characters. The last message must be from the user. Body at most 64 KB (`413`).
-Until S2b the client sends the history; the server stores nothing.
+**Body** (`ChatRequestSchema`): `{ "conversationId"?: string, "message": string }`.
+- `message` is 1 to 2000 characters, and the body is at most 64 KB (`413`).
+- The server keeps the history. With `conversationId` (from an earlier response) it loads the last 11 messages of that conversation; without it, a new conversation starts and gets an automatic title.
+- A `conversationId` that is unknown or belongs to another user answers `404` and costs no quota.
 
 ```bash
 curl -X POST "$API/v1/chat" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"messages":[{"role":"user","content":"harga BBCA?"},{"role":"assistant","content":"BBCA di Rp9.875."},{"role":"user","content":"kalau TLKM gimana?"}]}'
+  -d '{"conversationId":"20261202030000000-1a2b3c4d","message":"kalau TLKM gimana?"}'
 ```
 
 **Response** (`ChatResponseSchema`, values illustrative):
 ```json
 {
-  "text": "TLKM di Rp2.730, naik 0,7% (Yahoo Finance, 27 Nov 2026 16:00 WIB, data tertunda).",
+  "text": "TLKM di Rp2.730, naik 0,7% (data Yahoo Finance, tertunda).",
   "cards": [{ "type": "quote", "data": { "symbol": "TLKM.JK", "price": 2730, "currency": "IDR", "source": "Yahoo Finance", "asOf": "2026-11-27T09:00:00.000Z" } }],
   "usage": { "inputTokens": 1830, "outputTokens": 64 },
-  "meta": { "provider": "watsonx", "model": "ibm/granite-4-h-small" }
+  "meta": { "provider": "watsonx", "model": "ibm/granite-4-h-small" },
+  "conversation": { "id": "20261202030000000-1a2b3c4d", "title": "Saham bank" },
+  "quota": { "used": 4, "limit": 30, "resetAt": "2026-12-02T17:00:00.000Z" }
 }
 ```
 
@@ -320,9 +325,46 @@ curl -X POST "$API/v1/chat" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: 
 unchanged (`news` adds `symbol` or `query`). `meta.model` is the model that actually answered; it can be a
 fallback model (e.g. Llama) when Granite is busy. `Cache-Control: no-store`.
 
-**Errors**: `400` invalid body, `401` no token, `503 AI_BUSY` when every model in the fallback list is
-busy (429/5xx), `503 PROVIDER_UNAVAILABLE` when the AI provider is down or not configured, `504 AI_TIMEOUT` when the answer takes longer than 25 s. Messages never contain provider
-details such as status codes.
+**Errors**: none of these messages contain provider details such as status codes.
+
+| Status | Code | When |
+|---|---|---|
+| 400 | `BAD_REQUEST` | Invalid body |
+| 401 | | No token |
+| 404 | `NOT_FOUND` | Unknown or foreign `conversationId` |
+| 429 | `QUOTA_EXCEEDED` | Daily quota used up. The body has `error.resetAt`. |
+| 503 | `AI_BUSY` | Every model in the fallback list is busy (429/5xx) |
+| 503 | `PROVIDER_UNAVAILABLE` | The AI provider is down or not configured |
+| 504 | `AI_TIMEOUT` | The answer takes longer than 25 s |
+
+A message that gets no answer (5xx) is given back to the quota.
+
+**Daily quota**:
+- `FREE_CHAT_DAILY` messages (default 30) per user per day.
+- The day runs 00:00 to 24:00 WIB, so `resetAt` is 17:00 UTC.
+- The counter is an atomic conditional `UpdateItem` on `USER#<sub>` / `QUOTA#<yyyy-mm-dd>` and expires 3 days after its day.
+
+### 7. Conversations
+
+Signed-in users only. Every route reads `USER#<caller>/CONV#<id>` first, so another user's conversation is
+a plain `404`. Ids look like `20261202030000000-1a2b3c4d`: the UTC creation time, then 8 hex characters.
+
+| Route | Result |
+|---|---|
+| `GET /v1/conversations?cursor=` | `{ conversations: [{ id, title, createdAt, updatedAt, lastMessagePreview }], nextCursor }`, newest first, 20 per page |
+| `GET /v1/conversations/{id}/messages?cursor=` | `{ conversation, messages: [{ id, role, text, createdAt, cards?, cardsOmitted?, model? }], nextCursor }`, the latest 50, oldest first; `nextCursor` pages to older ones |
+| `PATCH /v1/conversations/{id}` body `{ title }` (1 to 80 chars) | `{ conversation }` |
+| `DELETE /v1/conversations/{id}` | `{ deleted: true }`. The messages are deleted first and the conversation last, so a failed delete can be retried. |
+
+**Cursors** are opaque. A cursor from another user's listing answers `400`.
+
+**Saved answer cards** are limited to 50 KB per message:
+- Large history cards are first thinned to 60 real candles. First, last, highest and lowest are kept, so the card's change, high and low stay exact, and `meta.warnings` says so.
+- If that is not enough, the largest cards are left out and `cardsOmitted` gives the count.
+
+### 8. Usage
+
+`GET /v1/me/usage` (signed-in) returns `{ chat: { used, limit, resetAt } }` for today, without counting anything.
 
 ---
 
@@ -359,7 +401,7 @@ AWS WAF and are deferred.
 
 CORS is answered by API Gateway (`provider.httpApi.cors` in `backend/serverless.yml`): origins from
 `custom.allowedOrigins.<stage>` only (never `*`), headers `Content-Type` and `Authorization`, methods `GET`,
-`POST` and `OPTIONS`, preflight cached 10 minutes. Handlers send no `Access-Control-*` headers, so the header is
+`POST`, `PATCH`, `DELETE` and `OPTIONS`, preflight cached 10 minutes. Handlers send no `Access-Control-*` headers, so the header is
 never duplicated.
 
 ---

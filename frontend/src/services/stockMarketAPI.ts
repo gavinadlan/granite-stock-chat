@@ -2,8 +2,8 @@
 // All data comes from our backend (see apiClient.ts). When data is unavailable
 // we say so; we never fabricate prices, indicators, predictions or news.
 // Chat goes to the LLM orchestrator (POST /v1/chat); the keyword router below is only its fallback.
-import type { ChatCard, ChatMessageInput, ChatResponse, HistoryInterval, HistoryRange, HistoryResponse } from '@stockai/shared';
-import { CHAT_MAX_CHARS, CHAT_MAX_MESSAGES } from '@stockai/shared/constants';
+import type { ChatCard, ChatRequest, ChatResponse, HistoryInterval, HistoryRange, HistoryResponse, QuotaStatus } from '@stockai/shared';
+import { CHAT_MAX_CHARS } from '@stockai/shared/constants';
 import { apiGet, apiPost, ApiError } from './apiClient';
 import { formatSymbol } from '@/lib/symbolUtils';
 import { API_CONSTANTS } from '@/lib/constants';
@@ -93,7 +93,15 @@ export interface ChatMessage {
   /** Short note shown above the answer, e.g. that the AI was busy and this is the basic keyword answer. */
   notice?: string;
   /** Set when the request failed; the UI offers a retry with `retryText`, or sign-in when `signIn` is set. */
-  error?: { message: string; retryText: string; signIn?: boolean };
+  error?: {
+    message: string;
+    retryText: string;
+    signIn?: boolean;
+    /** Retrying cannot help (e.g. the daily quota is used up): no "Try again" button. */
+    final?: boolean;
+    /** API error code, e.g. QUOTA_EXCEEDED. */
+    code?: string;
+  };
   data?: {
     stockPrice?: StockPrice;
     prediction?: Prediction;
@@ -118,12 +126,11 @@ export const AI_BUSY_NOTICE = 'AI sedang ramai, ini jawaban data dasar.';
 // Above API Gateway's 30 s limit, so the backend's own timeout answer (504) arrives first.
 const CHAT_TIMEOUT_MS = 35_000;
 
-/** The last CHAT_MAX_MESSAGES turns as /v1/chat input; failed replies are skipped, long texts are cut. */
-export function toChatHistory(messages: ChatMessage[]): ChatMessageInput[] {
-  return messages
-    .filter((m) => !m.error && m.content.trim())
-    .slice(-CHAT_MAX_MESSAGES)
-    .map((m) => ({ role: m.isUser ? 'user' : 'assistant', content: m.content.trim().slice(0, CHAT_MAX_CHARS) }));
+/** Answer to one chat message, plus where the server saved it and the quota left (absent for fallback answers). */
+export interface ChatReply {
+  message: ChatMessage;
+  conversation?: ChatResponse['conversation'];
+  quota?: QuotaStatus;
 }
 
 class StockMarketAPI {
@@ -161,28 +168,32 @@ class StockMarketAPI {
   }
 
   /**
-   * Answer the last user message with the AI orchestrator. `messages` is the conversation so far, newest last
-   * (server-side memory arrives in S2b). Falls back to keyword routing only when the AI service is down (503).
+   * Answer one message with the AI orchestrator. The server keeps the history: pass the conversation id from the
+   * previous reply, or none to start a new conversation. Falls back to keyword routing only when the AI service
+   * is down (503); those basic answers are not saved.
    */
-  async chat(messages: ChatMessage[]): Promise<ChatMessage> {
-    const history = toChatHistory(messages);
-    const question = history[history.length - 1]?.content ?? '';
+  async chat(text: string, conversationId?: string): Promise<ChatReply> {
+    const question = text.trim().slice(0, CHAT_MAX_CHARS);
     const base = { id: crypto.randomUUID(), isUser: false, timestamp: new Date() };
+    const body: ChatRequest = { message: question, ...(conversationId ? { conversationId } : {}) };
     try {
-      const res = await apiPost<ChatResponse>('/v1/chat', { messages: history }, { timeoutMs: CHAT_TIMEOUT_MS });
-      return { ...base, content: res.text, cards: res.cards, model: res.meta.model };
+      const res = await apiPost<ChatResponse>('/v1/chat', body, { timeoutMs: CHAT_TIMEOUT_MS });
+      return { message: { ...base, content: res.text, cards: res.cards, model: res.meta.model }, conversation: res.conversation, quota: res.quota };
     } catch (err) {
       // TODO(S2c): remove this fallback together with processMessage once streaming chat ships.
       if (err instanceof ApiError && err.status === 503) {
         const basic = await this.processMessage(question);
         // Every model was busy: say so, so the basic answer is not mistaken for an AI answer.
-        return err.code === 'AI_BUSY' ? { ...basic, notice: AI_BUSY_NOTICE } : basic;
+        return { message: err.code === 'AI_BUSY' ? { ...basic, notice: AI_BUSY_NOTICE } : basic };
       }
       const reason = err instanceof ApiError ? err.message : 'Unexpected error.';
+      const code = err instanceof ApiError ? err.code : undefined;
       return {
-        ...base,
-        content: `Sorry, I couldn't answer that. ${reason}`,
-        error: { message: reason, retryText: question, signIn: err instanceof ApiError && err.status === 401 },
+        message: {
+          ...base,
+          content: `Sorry, I couldn't answer that. ${reason}`,
+          error: { message: reason, retryText: question, signIn: err instanceof ApiError && err.status === 401, final: code === 'QUOTA_EXCEEDED', code },
+        },
       };
     }
   }

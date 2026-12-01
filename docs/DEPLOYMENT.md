@@ -53,7 +53,9 @@ API keys are **never** stored in the repo or in the frontend bundle. Each stage 
 | `/stockai/<stage>/llm-provider` | Chat provider (String): `watsonx` or `replicate` |
 | `/stockai/<stage>/llm-models` | watsonx models in order of preference (String, comma separated). On 429, 5xx or a 10 s timeout the chat tries the next one (docs/AI.md). Dev: `ibm/granite-4-h-small,meta-llama/llama-3-3-70b-instruct,mistralai/mistral-small-3-1-24b-instruct-2503` |
 
-The five chat parameters must exist before any deploy or `serverless package`. Create them without the value
+The five chat parameters must exist before any deploy or `serverless package`.
+
+The daily chat quota is not a secret: `FREE_CHAT_DAILY` (default 30) is read from the shell environment when you deploy, e.g. `FREE_CHAT_DAILY=50 npm run deploy:dev -w backend`. Create them without the value
 ever appearing in your shell history (`read -rs` prompts silently):
 ```bash
 STAGE=dev

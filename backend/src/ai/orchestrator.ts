@@ -4,7 +4,7 @@
 import type { ChatCard, ChatMessageInput } from '@stockai/shared';
 import { log } from '../lib/http';
 import type { LLMMessage, LLMProvider, LLMUsage, ToolCall } from '../llm/types';
-import { detectLanguage, findUngroundedNumbers, GROUNDING_NOTE, wrapToolResult, type Language } from './guardrails';
+import { chooseLanguage, findUngroundedNumbers, GROUNDING_NOTE, wrapToolResult, type Language } from './guardrails';
 import { SYSTEM_PROMPT_VERSION, systemPrompt } from './prompts/system';
 import { findSymbols } from './symbols';
 import { executeToolCall, toolSpecs, TOOLS, type Tool, type ToolExecution } from './tools';
@@ -71,7 +71,7 @@ export async function runChat({
   signal?: AbortSignal;
 }): Promise<ChatResult> {
   const lastUser = [...messages].reverse().find((m) => m.role === 'user')?.content ?? '';
-  const language = detectLanguage(lastUser);
+  const language = chooseLanguage(messages);
   const system = systemPrompt({ language, now });
   const specs = toolSpecs(tools);
   const convo: LLMMessage[] = messages.map((m) => ({ role: m.role, content: m.content }));

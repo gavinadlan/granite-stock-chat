@@ -15,6 +15,6 @@ export const IDX_TICKERS: ReadonlySet<string> = new Set(
    TINS TKIM TLKM TOWR TPIA ULTJ UNTR UNVR WIKA WSKT`.split(/\s+/),
 );
 
-/** Chat request limits (POST /v1/chat). */
+/** Chat limits: messages of a conversation the model sees (newest, incl. the new one), characters per message. */
 export const CHAT_MAX_MESSAGES = 12;
 export const CHAT_MAX_CHARS = 2000;

@@ -133,11 +133,11 @@ Sprint <N> selesai. Baca roadmap/<file-sprint>.md, cek setiap task terhadap kode
 | **S2-02** | Tool registry (zod) | 🤖 | 3 | 🟡 PR S2a ([s2-chat-ai.md](s2-chat-ai.md)); belum di-deploy, uji manual watsonx belum tercatat; tanpa get_projection & search_symbol |
 | **S2-03** | Chat orchestrator | 🤖🧠 | 8 | 🟡 PR S2a ([s2-chat-ai.md](s2-chat-ai.md)); belum di-deploy, uji manual watsonx belum tercatat; non-streaming |
 | **S2-04** | Streaming (Function URL + SSE) | 🤖🧠 | 5 | ☐ |
-| **S2-05** | Memori percakapan | 🤖 | 4 | ☐ |
+| **S2-05** | Memori percakapan | 🤖 | 4 | 🟡 PR S2b (di atas PR S2a); belum di-deploy |
 | **S2-06** | Chat UI baru (stream + kartu + sidebar) | 🤖🧠 | 8 | ☐ |
 | **S2-07** | System prompt + guardrails | 🤖 | 3 | 🟡 PR S2a; prompt v2 + markdown UI dari uji live ([s2a-polish.md](s2a-polish.md)); belum di-deploy |
 | **S2-08** | Eval set + script eval | 🤖 | 4 | ☐ |
-| **S2-09** | Kuota per user | 🤖 | 2 | ☐ |
+| **S2-09** | Kuota per user | 🤖 | 2 | 🟡 PR S2b; reset 00:00 WIB; belum di-deploy |
 | **S3-01** | Watchlist | 🤖 | 5 | ☐ |
 | **S3-02** | Chart candlestick + overlay indikator | 🤖 | 5 | 🟡 S3-02a merged (PR #6, [s3-02-chart.md](s3-02-chart.md)); overlay/RSI/MACD (S3-02b), ⭐ (S3-01), proyeksi (S1-08) ditunda |
 | **S3-03** | Price alerts + scheduler + email | 🤝🧠 | 8 | ☐ |

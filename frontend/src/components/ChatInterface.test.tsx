@@ -1,26 +1,35 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import type { ChatMessage } from '@/services/stockMarketAPI';
+import type { ChatMessage, ChatReply } from '@/services/stockMarketAPI';
 
-const chat = vi.hoisted(() => vi.fn<(messages: ChatMessage[]) => Promise<ChatMessage>>());
+const chat = vi.hoisted(() => vi.fn<(text: string, conversationId?: string) => Promise<ChatReply>>());
+const api = vi.hoisted(() => ({ getUsage: vi.fn(), listConversations: vi.fn(), getConversationMessages: vi.fn(), deleteConversation: vi.fn() }));
 // getHistory feeds the StockCard sparkline; it never resolves here, so the card renders without it.
 vi.mock('@/services/stockMarketAPI', () => ({ stockMarketAPI: { chat, getHistory: () => new Promise(() => {}) } }));
+vi.mock('@/services/conversations', async (original) => ({ ...(await original<typeof import('@/services/conversations')>()), ...api }));
 vi.mock('@/hooks/useAuth', () => ({ useAuth: () => ({ user: null, logout: vi.fn() }) }));
 
 import { ChatInterface } from './ChatInterface';
 
-const reply = (extra: Partial<ChatMessage> = {}): ChatMessage => ({ id: crypto.randomUUID(), content: 'Reply', isUser: false, timestamp: new Date(), ...extra });
+const CONV = '20261202101530123-1a2b3c4d';
+const RESET = '2026-12-02T17:00:00.000Z';
+const reply = (extra: Partial<ChatMessage> = {}, more: Omit<ChatReply, 'message'> = {}): ChatReply => ({
+  message: { id: crypto.randomUUID(), content: 'Reply', isUser: false, timestamp: new Date(), ...extra },
+  ...more,
+});
 const composer = () => screen.getByRole('textbox', { name: /ask about a stock/i });
 const renderChat = () => render(<ChatInterface />, { wrapper: MemoryRouter });
 
-beforeEach(() => chat.mockReset().mockResolvedValue(reply()));
+beforeEach(() => {
+  chat.mockReset().mockResolvedValue(reply());
+  Object.values(api).forEach((f) => f.mockReset());
+  api.getUsage.mockResolvedValue({ chat: { used: 2, limit: 30, resetAt: RESET } });
+  api.listConversations.mockResolvedValue({ conversations: [], nextCursor: null });
+});
 
-/** Text of the newest message in the conversation passed to the n-th chat() call. */
-const asked = (n = 0) => {
-  const conversation = chat.mock.calls[n][0];
-  return conversation[conversation.length - 1].content;
-};
+/** Message text of the n-th chat() call. */
+const asked = (n = 0) => chat.mock.calls[n][0];
 
 describe('ChatInterface', () => {
   it('sends an example, hides the empty state and returns focus to the composer', async () => {
@@ -87,19 +96,81 @@ describe('ChatInterface', () => {
     expect(chat).not.toHaveBeenCalled();
   });
 
-  it('sends the earlier turns with each question', async () => {
+  it('sends only the new message plus the conversation id from the first reply; shows its title and the quota', async () => {
+    chat.mockResolvedValueOnce(reply({ model: 'm' }, { conversation: { id: CONV, title: 'Harga BBCA' }, quota: { used: 3, limit: 30, resetAt: RESET } }));
+    renderChat();
+    expect(await screen.findByTestId('quota-hint')).toHaveTextContent('28 of 30 messages left today');
+    fireEvent.change(composer(), { target: { value: 'harga BBCA?' } });
+    fireEvent.keyDown(composer(), { key: 'Enter' });
+    await screen.findByText('Reply');
+    expect(chat.mock.calls[0]).toEqual(['harga BBCA?', undefined]);
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Harga BBCA');
+    expect(screen.getByTestId('quota-hint')).toHaveTextContent('27 of 30 messages left today');
+
+    fireEvent.change(composer(), { target: { value: 'kalau TLKM gimana?' } });
+    fireEvent.keyDown(composer(), { key: 'Enter' });
+    await waitFor(() => expect(chat).toHaveBeenCalledTimes(2));
+    expect(chat.mock.calls[1]).toEqual(['kalau TLKM gimana?', CONV]);
+  });
+
+  it('quota used up: honest message, no retry button, and the hint says so', async () => {
+    chat.mockResolvedValueOnce(reply({
+      content: "Sorry, I couldn't answer that. You have used all 30 chat messages for today. The limit resets at 00:00 WIB.",
+      error: { message: 'x', retryText: 'harga BBCA', final: true, code: 'QUOTA_EXCEEDED' },
+    }));
+    renderChat();
+    await screen.findByTestId('quota-hint');
+    fireEvent.change(composer(), { target: { value: 'harga BBCA' } });
+    fireEvent.keyDown(composer(), { key: 'Enter' });
+    expect(await screen.findByText(/used all 30 chat messages/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /try again/i })).not.toBeInTheDocument();
+    expect(screen.getByTestId('quota-hint')).toHaveTextContent('Daily limit of 30 messages reached · resets 00:00 WIB');
+  });
+
+  it('opens a saved chat from the Chats sheet, then continues it', async () => {
+    api.listConversations.mockResolvedValue({
+      conversations: [{ id: CONV, title: 'Saham bank', createdAt: '2026-12-02T03:00:00Z', updatedAt: '2026-12-02T03:01:00Z', lastMessagePreview: 'BBCA di Rp9.875.' }],
+      nextCursor: null,
+    });
+    api.getConversationMessages.mockResolvedValue({
+      conversation: { id: CONV, title: 'Saham bank', createdAt: 'c', updatedAt: 'u', lastMessagePreview: 'p' },
+      messages: [
+        { id: 'm1', role: 'user', text: 'harga BBCA?', createdAt: '2026-12-02T03:00:00Z' },
+        { id: 'm2', role: 'assistant', text: 'BBCA di **Rp9.875**.', createdAt: '2026-12-02T03:00:02Z', model: 'ibm/granite-4-h-small', cards: [] },
+      ],
+      nextCursor: null,
+    });
+    renderChat();
+    fireEvent.click(screen.getByRole('button', { name: 'Chats' }));
+    const sheet = screen.getByRole('dialog', { name: 'Chats' });
+    fireEvent.click(await within(sheet).findByRole('button', { name: /^Saham bank/ }));
+
+    expect((await screen.findByText('Rp9.875')).tagName).toBe('STRONG');
+    expect(api.getConversationMessages).toHaveBeenCalledWith(CONV);
+    expect(screen.getByText('harga BBCA?')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Saham bank');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    fireEvent.change(composer(), { target: { value: 'kalau TLKM gimana?' } });
+    fireEvent.keyDown(composer(), { key: 'Enter' });
+    await waitFor(() => expect(chat).toHaveBeenCalledWith('kalau TLKM gimana?', CONV));
+  });
+
+  it('"New chat" clears the conversation, so the next message starts a new one', async () => {
+    chat.mockResolvedValueOnce(reply({}, { conversation: { id: CONV, title: 'Harga BBCA' } }));
     renderChat();
     fireEvent.change(composer(), { target: { value: 'harga BBCA?' } });
     fireEvent.keyDown(composer(), { key: 'Enter' });
     await screen.findByText('Reply');
-    fireEvent.change(composer(), { target: { value: 'kalau TLKM gimana?' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Chats' }));
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Chats' })).getByRole('button', { name: 'New chat' }));
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('New chat');
+    expect(screen.queryByText('Reply')).not.toBeInTheDocument();
+
+    fireEvent.change(composer(), { target: { value: 'halo' } });
     fireEvent.keyDown(composer(), { key: 'Enter' });
-    await waitFor(() => expect(chat).toHaveBeenCalledTimes(2));
-    expect(chat.mock.calls[1][0].map((m) => [m.isUser, m.content])).toEqual([
-      [true, 'harga BBCA?'],
-      [false, 'Reply'],
-      [true, 'kalau TLKM gimana?'],
-    ]);
+    await waitFor(() => expect(chat).toHaveBeenLastCalledWith('halo', undefined));
   });
 
   it('renders the AI answer as markdown, keyword answers as plain text', async () => {

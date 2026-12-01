@@ -6,15 +6,17 @@ export type Language = 'id' | 'en';
 const ID_WORDS = new Set(
   `yang dan atau berapa harga saham gimana bagaimana kalau kalo apa apakah ini itu dong sih berita bandingkan
    bandingin tolong dengan untuk hari sekarang terbaru gak nggak enggak aja saja tadi sama juga minggu bulan tahun
-   naik turun beli jual analisis teknikal tentang ada bisa mau ingin lagi kenapa mengapa seperti punya buat`.split(/\s+/),
+   naik turun beli jual analisis teknikal tentang ada bisa mau ingin lagi kenapa mengapa seperti punya buat
+   halo hai makasih terima kasih iya ya oke sip siap selamat pagi siang sore malam`.split(/\s+/),
 );
 const EN_WORDS = new Set(
   `the and or what is are how much price stock stocks news compare please with for today now latest about can
-   could would should show me tell give of to in on this that it its was were do does why which buy sell`.split(/\s+/),
+   could would should show me tell give of to in on this that it its was were do does why which buy sell
+   hello hi hey thanks thank yes okay`.split(/\s+/),
 );
 
-/** Indonesian or English from the words of one message. Ties and unknown text default to English. */
-export function detectLanguage(text: string): Language {
+/** Indonesian or English from the words of one message; null when the message gives no clear signal ("ok", "AAPL"). */
+export function detectLanguage(text: string): Language | null {
   const words = text.toLowerCase().match(/[a-z]+/g) ?? [];
   let id = 0;
   let en = 0;
@@ -22,7 +24,20 @@ export function detectLanguage(text: string): Language {
     if (ID_WORDS.has(w)) id++;
     if (EN_WORDS.has(w)) en++;
   }
-  return id > en ? 'id' : 'en';
+  return id > en ? 'id' : en > id ? 'en' : null;
+}
+
+/**
+ * Reply language: the last user message decides. A short or ambiguous one ("ok", "AAPL") follows the latest
+ * earlier user message with a clear language, and defaults to Indonesian when there is none (or no history).
+ */
+export function chooseLanguage(messages: { role: string; content: string }[]): Language {
+  const userTexts = messages.filter((m) => m.role === 'user').map((m) => m.content).reverse();
+  for (const text of userTexts) {
+    const lang = detectLanguage(text);
+    if (lang) return lang;
+  }
+  return 'id';
 }
 
 /**

@@ -6,12 +6,26 @@ import { Button } from '@/components/ui/button';
 import { useToast } from '@/hooks/use-toast';
 import { Link } from 'react-router-dom';
 import { loadSettings, applyDarkMode, type UserSettings } from '@/lib/darkMode';
+import type { QuotaStatus } from '@stockai/shared';
+import { getUsage } from '@/services/conversations';
 
 export function SettingsPage() {
   const { logout, user } = useAuth();
   const { toast } = useToast();
   
   const [settings, setSettings] = useState<UserSettings>(loadSettings());
+  const [usage, setUsage] = useState<QuotaStatus | null | 'error'>(null);
+
+  useEffect(() => {
+    let stale = false;
+    getUsage().then(
+      (u) => !stale && setUsage(u.chat),
+      () => !stale && setUsage('error'),
+    );
+    return () => {
+      stale = true;
+    };
+  }, []);
 
   // Apply dark mode on mount and when settings change
   useEffect(() => {
@@ -104,6 +118,16 @@ export function SettingsPage() {
           <Button onClick={handleSaveSettings} size="lg" className="w-full">
             Save settings
           </Button>
+        </section>
+
+        <section className="space-y-3 border-t pt-6">
+          <h2 className="text-title font-semibold">Usage</h2>
+          <p data-testid="chat-usage" className="flex items-baseline justify-between gap-4">
+            <span>AI chat messages today</span>
+            <span className="tabular-nums text-muted-foreground">
+              {usage === null ? 'Loading…' : usage === 'error' ? 'Not available' : `${usage.used} of ${usage.limit} · resets 00:00 WIB`}
+            </span>
+          </p>
         </section>
 
         <section className="space-y-3 border-t pt-6">

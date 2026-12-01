@@ -28,6 +28,8 @@ const EnvSchema = z.object({
     .transform((v) => (v ?? '').split(',').map((m) => m.trim()).filter(Boolean))
     .transform((list) => (list.length ? list : ['ibm/granite-4-h-small'])),
   NEWS_API_KEY: optionalSecret,
+  // Chat messages per user per day (WIB day), see services/quota.ts.
+  FREE_CHAT_DAILY: z.coerce.number().int().positive().default(30),
   // DynamoDB table (serverless.yml). Unset in unit tests: the cache is then skipped.
   TABLE_NAME: z.string().optional().transform((v) => v || undefined),
 });

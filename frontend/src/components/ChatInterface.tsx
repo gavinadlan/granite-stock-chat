@@ -1,13 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import type { ChatCard } from '@stockai/shared';
+import type { ChatCard, ConversationSummary, QuotaStatus } from '@stockai/shared';
 import { stockMarketAPI, ChatMessage, StockPrice } from '@/services/stockMarketAPI';
 import { API_CONSTANTS } from '@/lib/constants';
 import { startsTimeGroup } from '@/lib/time';
+import { getConversationMessages, getUsage, toChatMessage } from '@/services/conversations';
+import { ApiError } from '@/services/apiClient';
 import { Sheet } from '@/components/ui/sheet';
 import { ChatComposer } from './ChatComposer';
 import { ChatEmptyState } from './ChatEmptyState';
 import { ChatHeader } from './ChatHeader';
+import { ConversationList } from './ConversationList';
 import { AnswerMarkdown } from './AnswerMarkdown';
 import { DataSourceBadge } from './DataSourceBadge';
 import { HistoryCard } from './HistoryCard';
@@ -118,8 +121,24 @@ export function ChatInterface() {
   const [inputValue, setInputValue] = useState(() => searchParams.get('q') ?? '');
   const [isLoading, setIsLoading] = useState(false);
   const [stocksOpen, setStocksOpen] = useState(false);
+  const [chatsOpen, setChatsOpen] = useState(false);
+  // The server keeps the history: only the id of the open conversation is sent with each message.
+  const [conversation, setConversation] = useState<{ id: string; title: string } | null>(null);
+  const [quota, setQuota] = useState<QuotaStatus | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const scroller = useRef<HTMLElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    let stale = false;
+    getUsage().then(
+      (u) => !stale && setQuota(u.chat),
+      () => undefined, // the counter is a hint; the chat still works without it
+    );
+    return () => {
+      stale = true;
+    };
+  }, []);
 
   useEffect(() => {
     const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -137,8 +156,11 @@ export function ChatInterface() {
     composer.current?.focus();
 
     try {
-      const response = await stockMarketAPI.chat([...messages, userMessage]);
-      setMessages((prev) => [...prev, response]);
+      const reply = await stockMarketAPI.chat(text, conversation?.id);
+      setMessages((prev) => [...prev, reply.message]);
+      if (reply.conversation) setConversation(reply.conversation);
+      if (reply.quota) setQuota(reply.quota);
+      if (reply.message.error?.code === 'QUOTA_EXCEEDED') setQuota((q) => (q ? { ...q, used: q.limit } : q));
     } catch (error) {
       console.error('Error processing message:', error);
       const errorMessage: ChatMessage = {
@@ -154,6 +176,29 @@ export function ChatInterface() {
     }
   };
 
+  const startNewChat = () => {
+    setConversation(null);
+    setMessages([]);
+    setLoadError(null);
+    setChatsOpen(false);
+    requestAnimationFrame(() => composer.current?.focus());
+  };
+
+  const openConversation = async (c: ConversationSummary) => {
+    setChatsOpen(false);
+    setLoadError(null);
+    setIsLoading(true);
+    try {
+      const page = await getConversationMessages(c.id);
+      setConversation({ id: page.conversation.id, title: page.conversation.title });
+      setMessages(page.messages.map(toChatMessage));
+    } catch (err) {
+      setLoadError(err instanceof ApiError ? err.message : 'Could not open this chat.');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
   const handleSelectSymbol = (symbol: string) => {
     setInputValue(`What's the price of ${symbol}?`);
     setStocksOpen(false);
@@ -163,11 +208,22 @@ export function ChatInterface() {
 
   return (
     <div className="flex h-dvh flex-col bg-background">
-      <ChatHeader title={messages[0]?.content ?? 'New chat'} stocksOpen={stocksOpen} onOpenStocks={() => setStocksOpen(true)} />
+      <ChatHeader
+        title={conversation?.title || messages[0]?.content || 'New chat'}
+        stocksOpen={stocksOpen}
+        onOpenStocks={() => setStocksOpen(true)}
+        chatsOpen={chatsOpen}
+        onOpenChats={() => setChatsOpen(true)}
+      />
 
       <main ref={scroller} className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex min-h-full max-w-[760px] flex-col px-4">
-          {messages.length === 0 && <ChatEmptyState onSelect={(text) => handleSendMessage(text)} />}
+          {loadError && (
+            <p role="alert" className="mt-6 text-sm">
+              {loadError}
+            </p>
+          )}
+          {messages.length === 0 && !isLoading && <ChatEmptyState onSelect={(text) => handleSendMessage(text)} />}
 
           <div role="log" aria-live="polite" aria-label="Conversation" className={messages.length ? 'flex-1 space-y-6 py-6' : ''}>
             {messages.map((message, i) => (
@@ -194,9 +250,21 @@ export function ChatInterface() {
             {isLoading && <MessageSkeleton />}
           </div>
 
-          <ChatComposer ref={composer} value={inputValue} onChange={setInputValue} onSend={() => handleSendMessage()} busy={isLoading} />
+          <ChatComposer ref={composer} value={inputValue} onChange={setInputValue} onSend={() => handleSendMessage()} busy={isLoading} quota={quota} />
         </div>
       </main>
+
+      <Sheet open={chatsOpen} onOpenChange={setChatsOpen} title="Chats">
+        <ConversationList
+          activeId={conversation?.id ?? null}
+          onOpen={openConversation}
+          onNew={startNewChat}
+          onDeleted={() => {
+            setConversation(null);
+            setMessages([]);
+          }}
+        />
+      </Sheet>
 
       <Sheet open={stocksOpen} onOpenChange={setStocksOpen} title="Stocks">
         <StockSymbolTable onSelectSymbol={handleSelectSymbol} />

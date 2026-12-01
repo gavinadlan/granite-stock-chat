@@ -44,7 +44,7 @@ export function MessageBubble({ message, onRetry, body }: MessageBubbleProps) {
           </Link>
         </Button>
       )}
-      {error && !error.signIn && onRetry && (
+      {error && !error.signIn && !error.final && onRetry && (
         <Button variant="outline" size="sm" className="mt-2" onClick={() => onRetry(error.retryText)}>
           <RotateCcw className="mr-2 h-4 w-4" aria-hidden="true" />
           Try again
