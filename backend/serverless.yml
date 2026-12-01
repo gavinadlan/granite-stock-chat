@@ -27,6 +27,7 @@ provider:
         - Authorization
       allowedMethods:
         - GET
+        - POST
         - OPTIONS
       maxAge: 600
     authorizers:
@@ -95,7 +96,7 @@ functions:
   # Each function serves its /v1 route plus the legacy path as an alias.
   # Legacy paths are removed in S1-10 once the frontend uses /v1.
   # Public routes have no authorizer and their handler passes { public: true }.
-  # Every other route (projection now; watchlist, alerts, chat later) needs `authorizer: { name: cognitoJwt }`;
+  # Every other route (projection, chat; watchlist and alerts later) needs `authorizer: { name: cognitoJwt }`;
   # the handler wrapper also answers 401 without a verified user, so a forgotten authorizer fails closed.
   health:
     handler: src/handlers/health.handler
@@ -140,6 +141,27 @@ functions:
     memorySize: 512
     environment:
       REPLICATE_API_KEY: ${ssm:/stockai/${sls:stage}/replicate-api-key}
+
+  chat:
+    handler: src/handlers/chat.handler
+    events:
+      - httpApi:
+          path: /v1/chat
+          method: POST
+          authorizer:
+            name: cognitoJwt
+    # HTTP API cuts integrations at 30s. The handler stops the LLM loop at 25s (src/handlers/chat.ts).
+    timeout: 29
+    memorySize: 512
+    environment:
+      # watsonx | replicate. See docs/AI.md and docs/DEPLOYMENT.md#1-secrets.
+      LLM_PROVIDER: ${ssm:/stockai/${sls:stage}/llm-provider}
+      WATSONX_API_KEY: ${ssm:/stockai/${sls:stage}/watsonx-api-key}
+      WATSONX_PROJECT_ID: ${ssm:/stockai/${sls:stage}/watsonx-project-id}
+      WATSONX_URL: ${ssm:/stockai/${sls:stage}/watsonx-url}
+      # Fallback provider (LLM_PROVIDER=replicate) and the news tool.
+      REPLICATE_API_KEY: ${ssm:/stockai/${sls:stage}/replicate-api-key}
+      NEWS_API_KEY: ${ssm:/stockai/${sls:stage}/news-api-key}
 
   technicals:
     handler: src/handlers/technicals.handler

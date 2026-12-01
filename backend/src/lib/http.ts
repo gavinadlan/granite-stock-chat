@@ -34,6 +34,8 @@ type Claims = Record<string, string | number | boolean | string[] | undefined>;
 export interface HttpEvent {
   headers?: Record<string, string | undefined>;
   queryStringParameters?: Record<string, string | undefined> | null;
+  body?: string | null;
+  isBase64Encoded?: boolean;
   rawPath?: string;
   /** e.g. "GET /v1/quote" */
   routeKey?: string;
@@ -57,8 +59,21 @@ export function log(level: 'info' | 'error', message: string, fields: Record<str
   console[level === 'error' ? 'error' : 'log'](JSON.stringify({ level, message, ...fields }));
 }
 
-function formatZodError(error: z.ZodError): string {
-  return error.issues.map((i) => `${i.path.length ? i.path.join('.') : 'query'}: ${i.message}`).join('; ');
+function formatZodError(error: z.ZodError, root = 'query'): string {
+  return error.issues.map((i) => `${i.path.length ? i.path.join('.') : root}: ${i.message}`).join('; ');
+}
+
+/** Largest JSON body accepted (bytes); API Gateway allows more, our routes never need it. */
+export const MAX_BODY_BYTES = 64 * 1024;
+
+function parseBody(event: HttpEvent): unknown {
+  const raw = event.isBase64Encoded ? Buffer.from(event.body ?? '', 'base64').toString('utf8') : event.body ?? '';
+  if (Buffer.byteLength(raw) > MAX_BODY_BYTES) throw new HttpError(413, 'PAYLOAD_TOO_LARGE', 'Request body is too large');
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw badRequest('Request body must be valid JSON');
+  }
 }
 
 export interface HandlerResult {
@@ -71,16 +86,18 @@ type QueryParams = Record<string, string | undefined>;
 
 export type LambdaHandler = (event: HttpEvent, context?: Partial<Context>) => Promise<HttpResult>;
 
-interface HandlerOptions<S> {
+interface HandlerOptions<S, B> {
   querySchema?: S;
+  /** JSON body schema (POST routes). Validated after auth, so an anonymous caller gets 401, not 400. */
+  bodySchema?: B;
   /** Route without authorizer. Default false: the handler answers 401 unless API Gateway verified a user. */
   public?: boolean;
 }
 
 /** Wrap a handler function: auth (unless public), query validation, logging and safe error bodies. */
-export function handler<S extends z.ZodTypeAny = z.ZodType<QueryParams>>(
-  fn: (ctx: { event: HttpEvent; query: z.output<S>; requestId: string; userId: string | null }) => Promise<HandlerResult>,
-  options: HandlerOptions<S> = {},
+export function handler<S extends z.ZodTypeAny = z.ZodType<QueryParams>, B extends z.ZodTypeAny = z.ZodType<undefined>>(
+  fn: (ctx: { event: HttpEvent; query: z.output<S>; body: z.output<B>; requestId: string; userId: string | null }) => Promise<HandlerResult>,
+  options: HandlerOptions<S, B> = {},
 ): LambdaHandler {
   return async (event, context) => {
     const requestId = context?.awsRequestId || randomUUID();
@@ -95,7 +112,13 @@ export function handler<S extends z.ZodTypeAny = z.ZodType<QueryParams>>(
         if (!parsed.success) throw badRequest(formatZodError(parsed.error));
         query = parsed.data;
       }
-      const result = await fn({ event, query, requestId, userId });
+      let body = undefined as z.output<B>; // no schema: handlers without a body never read it
+      if (options.bodySchema) {
+        const parsed = options.bodySchema.safeParse(parseBody(event));
+        if (!parsed.success) throw badRequest(formatZodError(parsed.error, 'body'));
+        body = parsed.data;
+      }
+      const result = await fn({ event, query, body, requestId, userId });
       const extra: Headers = result.cacheSeconds
         ? { 'Cache-Control': `public, max-age=${result.cacheSeconds}` }
         : { 'Cache-Control': 'no-store' };

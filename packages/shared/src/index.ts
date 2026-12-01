@@ -178,7 +178,7 @@ export const ChatRequestSchema = z.object({
     .array(ChatMessageSchema)
     .min(1)
     .max(CHAT_MAX_MESSAGES)
-    .refine((m) => m[m.length - 1].role === 'user', { message: 'the last message must be from the user' }),
+    .refine((m) => m[m.length - 1]?.role === 'user', { message: 'the last message must be from the user' }),
 });
 export type ChatRequest = z.infer<typeof ChatRequestSchema>;
 
