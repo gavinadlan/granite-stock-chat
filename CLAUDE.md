@@ -11,7 +11,7 @@ StockAI adalah asisten chat pasar saham berbasis AI (IBM Granite) dengan data ha
 
 ## Stack
 - **Frontend**: React 18, Vite, TypeScript, Tailwind, shadcn/Radix, TanStack Query, AWS Amplify (Cognito), React Router.
-- **Desain**: token "Granite" di `frontend/src/index.css` (light & dark), font IBM Plex Sans/Condensed self-host lewat `@fontsource`. Pakai token semantik, jangan `dark:` atau warna Tailwind hardcode; `up`/`down` hanya untuk arah harga. Skala font/radius baru wajib didaftarkan juga di `frontend/src/lib/utils.ts`.
+- **Desain**: token "Granite" di `frontend/src/index.css` (light & dark), font Archivo variable self-host lewat `@fontsource-variable/archivo` (judul/ticker/harga besar: `font-condensed`, angka: `tabular-nums`). Pakai token semantik, jangan `dark:` atau warna Tailwind hardcode; `up`/`down` hanya untuk arah harga. Skala font/radius baru wajib didaftarkan juga di `frontend/src/lib/utils.ts`.
 - **Backend**: AWS Lambda (Node.js 20), Serverless Framework v3, API Gateway HTTP API (v2, JWT authorizer Cognito), DynamoDB, Cognito, region `us-east-1`.
 - **Data**: Yahoo Finance (chart endpoint), Alpha Vantage, NewsAPI. **AI**: IBM Granite via Replicate.
 

@@ -43,7 +43,7 @@ export function StockCard({ stockPrice, variant = 'chat', className }: StockCard
           <Badge variant="secondary">{stockPrice.delayed ? 'Delayed' : 'Live'}</Badge>
         </header>
         <div className="space-y-2">
-          <p className="font-display text-section font-bold leading-none tabular-nums [overflow-wrap:anywhere]">{formatPrice(price, currency, symbol)}</p>
+          <p className="font-condensed text-section font-bold leading-none tabular-nums [overflow-wrap:anywhere]">{formatPrice(price, currency, symbol)}</p>
           <PriceChange change={change} changePercent={changePercent} currency={currency} symbol={symbol} className="text-[15px] font-semibold" />
         </div>
         <dl className="space-y-1.5 border-t pt-3 text-sm">

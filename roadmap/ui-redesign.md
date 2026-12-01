@@ -26,7 +26,7 @@ Terminal riset yang tenang, bukan aplikasi trading yang ramai.
 | `amber` (aksen) | `#E59A1F` | brand, fokus, CTA utama, satu-satunya warna aksen |
 | `up` / `down` | `#15803D` / `#C2410C` (light), `#4ADE80` / `#FB923C` (dark) | **hanya** untuk arah harga |
 
-- **Font:** IBM Plex Sans (body, 400/500/600) + IBM Plex Sans Condensed (judul, 600/700), lewat `@fontsource` (self-host, tanpa request ke Google). Semua angka harga/indikator `tabular-nums`.
+- **Font (sejak UI-05):** Archivo variable (OFL), satu file woff2 subset latin (sumbu `wght` 100-900, `wdth` 62-125%) lewat `@fontsource-variable/archivo`, self-host tanpa request ke Google. Teks/UI `wdth` 100, berat 400/500/600. Judul, ticker strip, harga besar, nama brand di footer pakai utilitas `font-condensed` (`font-stretch: 75%`, `word-spacing: 0.08em` karena spasi Archivo ikut menyempit), berat 600/700, letter-spacing judul -0.01em. Semua angka harga/indikator `tabular-nums`. Wordmark logo masih outline SVG dari Plex Condensed (lihat `components/brand/Logo.tsx`). Sebelumnya (UI-01..UI-04): IBM Plex Sans + Plex Sans Condensed.
 - **Skala tipe:** 14 / 16 / 20 / 28 / 44 / 64 px. Body minimal 15–16px, termasuk mobile.
 - **Radius:** bertingkat sesuai hierarki: 6px kontrol, 10px kartu data, 16px panel besar. Tidak satu radius untuk semua.
 - **Bayangan:** hampir tidak ada; pisahkan permukaan dengan warna/border.

@@ -65,7 +65,7 @@ function Failed({ what, message, onRetry }: { what: string; message: string; onR
 function NotFoundState({ symbol }: { symbol: string }) {
   return (
     <div className="space-y-4 py-16">
-      <h1 className="font-display text-heading font-bold">Symbol not found</h1>
+      <h1 className="font-condensed text-heading font-bold">Symbol not found</h1>
       <p className="text-muted-foreground">
         We could not find price data for <span className="font-medium text-foreground [overflow-wrap:anywhere]">{symbol || 'this symbol'}</span>. Check
         the ticker, for example AAPL, BBCA.JK or ^JKSE.
@@ -180,7 +180,7 @@ export default function StockDetail() {
 
             <header className="flex flex-wrap items-start justify-between gap-4">
               <div className="min-w-0 space-y-1">
-                <h1 className="font-display text-heading font-bold [overflow-wrap:anywhere]">
+                <h1 className="font-condensed text-heading font-bold [overflow-wrap:anywhere]">
                   {symbol}
                   {quote.status === 'ready' && quote.value.name && (
                     <span className="block text-title font-semibold text-muted-foreground">{quote.value.name}</span>
