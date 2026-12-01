@@ -66,10 +66,11 @@ describe('chat', () => {
   });
 
   it('posts the history to /v1/chat and returns text plus cards', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ text: 'Halo', cards: [], usage: { inputTokens: 1, outputTokens: 1 } }), { status: 200 }));
+    const body = { text: 'Halo', cards: [], usage: { inputTokens: 1, outputTokens: 1 }, meta: { provider: 'watsonx', model: 'meta-llama/llama-3-3-70b-instruct' } };
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify(body), { status: 200 }));
     vi.stubGlobal('fetch', fetchMock);
     const reply = await stockMarketAPI.chat([msg('harga BBCA?', true)]);
-    expect(reply).toMatchObject({ content: 'Halo', cards: [], isUser: false });
+    expect(reply).toMatchObject({ content: 'Halo', cards: [], isUser: false, model: 'meta-llama/llama-3-3-70b-instruct' });
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe('https://api.test/v1/chat');
     expect(init.method).toBe('POST');

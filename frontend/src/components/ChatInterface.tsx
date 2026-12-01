@@ -145,6 +145,7 @@ export function ChatInterface() {
                   <MessageBubble message={message} onRetry={(text) => handleSendMessage(text)} />
                   {message.data && <MessageData data={message.data} />}
                   {message.cards && <MessageCards cards={message.cards} />}
+                  {message.model && <p className="mt-2 text-xs text-muted-foreground [overflow-wrap:anywhere]">Answered by {message.model}</p>}
                 </div>
               </div>
             ))}

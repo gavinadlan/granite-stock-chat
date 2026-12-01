@@ -106,6 +106,7 @@ describe('ChatInterface', () => {
     const asOf = '2026-11-27T09:00:00.000Z';
     chat.mockResolvedValueOnce(reply({
       content: 'BBCA naik tipis hari ini.',
+      model: 'meta-llama/llama-3-3-70b-instruct',
       cards: [
         {
           type: 'quote',
@@ -140,6 +141,7 @@ describe('ChatInterface', () => {
     expect(screen.getByRole('link', { name: /BCA posts record profit/ })).toHaveAttribute('href', 'https://example.com/a');
     expect(screen.getAllByText(/Bank Central Asia/).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/Bukan nasihat keuangan/).length).toBeGreaterThan(1);
+    expect(screen.getByText('Answered by meta-llama/llama-3-3-70b-instruct')).toBeInTheDocument();
   });
 
   it('prefills the composer from ?q= without sending', () => {

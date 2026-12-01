@@ -96,6 +96,8 @@ export interface ChatMessage {
   timestamp: Date;
   /** Data cards from /v1/chat: real service data, rendered with the existing card components. */
   cards?: ChatCard[];
+  /** Model that wrote a /v1/chat answer; may be a fallback model when Granite is busy. */
+  model?: string;
   /** Set when the request failed; the UI offers a retry with `retryText`, or sign-in when `signIn` is set. */
   error?: { message: string; retryText: string; signIn?: boolean };
   data?: {
@@ -172,7 +174,7 @@ class StockMarketAPI {
     const base = { id: crypto.randomUUID(), isUser: false, timestamp: new Date() };
     try {
       const res = await apiPost<ChatResponse>('/v1/chat', { messages: history }, { timeoutMs: CHAT_TIMEOUT_MS });
-      return { ...base, content: res.text, cards: res.cards };
+      return { ...base, content: res.text, cards: res.cards, model: res.meta.model };
     } catch (err) {
       // TODO(S2c): remove this fallback together with processMessage once streaming chat ships.
       if (err instanceof ApiError && err.status === 503) return this.processMessage(question);
