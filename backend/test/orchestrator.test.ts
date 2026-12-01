@@ -34,7 +34,8 @@ const quoteCard = (symbol: string, price: number): ChatCard => ({
 const PRICES: Record<string, number> = { 'BBCA.JK': 9875, 'BBRI.JK': 4120, 'TLKM.JK': 2730 };
 
 function fakeTools() {
-  const run = vi.fn(async (args: Record<string, unknown>) => {
+  const run = vi.fn(async (args: Record<string, unknown>, ctx?: unknown) => {
+    void ctx;
     const symbol = String(args.symbol).toUpperCase().replace(/^(\w{4})$/, '$1.JK');
     if (!(symbol in PRICES)) throw notFound(`Symbol ${symbol} not found`);
     return { cards: [quoteCard(symbol, PRICES[symbol])], result: { symbol, price: PRICES[symbol], source: 'Yahoo Finance', asOf: '2026-11-27T09:00:00Z' } };
@@ -65,7 +66,7 @@ describe('runChat', () => {
     expect(second.at(-3)).toMatchObject({ role: 'assistant', toolCalls: [{ name: 'get_quote' }, { name: 'get_quote' }] });
     expect(second.at(-2)).toMatchObject({ role: 'tool', toolCallId: 'c0', name: 'get_quote' });
     expect((second.at(-1) as { content: string }).content).toMatch(/^<tool_result name="get_quote">\n\{"symbol":"BBRI.JK"/);
-    expect(requests[0].system).toContain('Answer in Indonesian');
+    expect(requests[0].system).toContain('Reply in Indonesian');
   });
 
   it('follow-up: sends the earlier turns so "kalau TLKM gimana?" has context', async () => {
@@ -86,8 +87,41 @@ describe('runChat', () => {
     const { llm, requests } = fakeLLM([{ text: 'I can look up stock prices for you.', usage }]);
     const r = await runChat({ messages: [user('What can you do for me?')], llm, tools });
     expect(r.language).toBe('en');
-    expect(requests[0].system).toContain('Answer in English');
+    expect(requests[0].system).toContain('Reply in English');
     expect(r.cards).toEqual([]);
+  });
+
+  it('picks the language from the last message only, not the history', async () => {
+    const { tools } = fakeTools();
+    const { llm, requests } = fakeLLM([{ text: 'NVDA RSI is 61.2.', usage }]);
+    const history = [user('harga BBCA berapa sekarang?'), { role: 'assistant' as const, content: 'BBCA di Rp9.875, naik tipis hari ini.' }, user("What is NVDA's RSI?")];
+    const r = await runChat({ messages: history, llm, tools });
+    expect(r.language).toBe('en');
+    expect(requests[0].system.trim().split('\n').pop()).toMatch(/^Reply in English, the language of the user's last message/);
+  });
+
+  it('passes the answer language to the tools for formatted numbers', async () => {
+    const { tools, run } = fakeTools();
+    const { llm } = fakeLLM([{ toolCalls: calls(['get_quote', { symbol: 'BBCA' }]), usage }, { text: 'BBCA Rp9.875.', usage }]);
+    await runChat({ messages: [user('harga BBCA berapa?')], llm, tools });
+    expect(run.mock.calls[0][1]).toEqual({ language: 'id' });
+  });
+
+  it('flags numbers taken from an earlier turn (volume of BBCA/TLKM reused for BBRI)', async () => {
+    const { tools } = fakeTools();
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const history = [
+      user('harga BBCA dan TLKM'),
+      { role: 'assistant' as const, content: 'BBCA Rp9.875 dengan volume 143 juta lembar, TLKM Rp2.730 dengan volume 176 juta lembar.' },
+      user('bandingkan BBCA sama BBRI sebulan terakhir'),
+    ];
+    const { llm } = fakeLLM([
+      { toolCalls: calls(['get_quote', { symbol: 'BBCA' }], ['get_quote', { symbol: 'BBRI' }]), usage },
+      { text: 'BBCA Rp9.875 dan BBRI Rp4.120, volume rata-rata 143 juta / 176 juta.', usage },
+    ]);
+    const r = await runChat({ messages: history, llm, tools });
+    expect(r.text).toMatch(/176 juta\.\n\nCatatan: sebagian angka di jawaban ini tidak ditemukan/);
+    expect(log.mock.calls.some(([line]) => String(line).includes('"metric":"HallucinationSuspect"'))).toBe(true);
   });
 
   it('a failing tool reaches the model as an error result, so it can answer honestly', async () => {

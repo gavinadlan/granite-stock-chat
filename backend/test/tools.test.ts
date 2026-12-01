@@ -41,6 +41,16 @@ describe('tool registry', () => {
     expect(r).toMatchObject({ ok: true, cards: [{ type: 'quote', data: quoteOf('BBCA.JK') }], result: { symbol: 'BBCA.JK', price: 100 } });
   });
 
+  it('adds numbers formatted in the answer language', async () => {
+    services.quote.mockResolvedValueOnce({ ...quoteOf('BBCA.JK', 9875), change: 25, changePercent: 0.25, volume: 143_200_000 });
+    const id = await executeToolCall({ name: 'get_quote', arguments: { symbol: 'BBCA' } }, undefined, undefined, { language: 'id' });
+    expect(id.ok && (id.result as { formatted: Record<string, string> }).formatted).toMatchObject({
+      price: 'Rp9.875', change: '+Rp25', changePercent: '+0,25%',
+    });
+    const en = await executeToolCall({ name: 'get_quote', arguments: { symbol: 'AAPL' } }, undefined, undefined, { language: 'en' });
+    expect(en.ok && (en.result as { formatted: Record<string, string> }).formatted).toMatchObject({ price: '$100.00', changePercent: '+1.00%' });
+  });
+
   it('rejects invalid arguments without calling the service', async () => {
     for (const args of [{}, { symbol: 'AAPL;DROP' }, { symbol: 42 }]) {
       const r = await executeToolCall({ name: 'get_quote', arguments: args });
@@ -78,7 +88,10 @@ describe('tool registry', () => {
     });
     const r = await executeToolCall({ name: 'get_history', arguments: { symbol: 'AAPL', range: '1y' } });
     expect(services.history).toHaveBeenCalledWith({ symbol: 'AAPL', range: '1y', interval: '1d' });
-    expect(r.ok && r.result).toMatchObject({ bars: 3, changePercent: 20, high: { price: 15 }, low: { price: 8 } });
+    expect(r.ok && r.result).toMatchObject({
+      bars: 3, changePercent: 20, high: { date: '2023-11-15', price: 15 }, low: { date: '2023-11-16', price: 8 }, avgVolume: 1,
+      formatted: { firstClose: '$10.00', lastClose: '$12.00', changePercent: '+20.00%', high: '$15.00', low: '$8.00' },
+    });
     expect(JSON.stringify(r.ok && r.result)).not.toContain('"candles"');
     expect(r.ok && r.cards[0].type).toBe('history');
   });

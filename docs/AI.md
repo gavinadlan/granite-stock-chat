@@ -5,7 +5,7 @@
 ```
 client ── POST /v1/chat {messages} + JWT ──> handlers/chat.ts
             ai/orchestrator.ts  (max 4 tool steps, deadline 25 s)
-              ├─ llm/ (watsonx | replicate)  ← system prompt v1 + history + tool specs
+              ├─ llm/ (watsonx | replicate)  ← system prompt v2 + history + tool specs
               └─ ai/tools.ts  → services/* (S1-04 cache) → Yahoo Finance / NewsAPI
           <── { text, cards[], usage, meta: { provider, model } }
 ```
@@ -21,7 +21,8 @@ client ── POST /v1/chat {messages} + JWT ──> handlers/chat.ts
 | `backend/src/llm/index.ts` | Picks the provider from `LLM_PROVIDER` (once per cold start) |
 | `backend/src/ai/tools.ts` | Tool registry: zod args, calls services, cards + compact summaries |
 | `backend/src/ai/symbols.ts` | "bca" / "Telkom" / "apple" / "BBRI" → BBCA.JK / TLKM.JK / AAPL / BBRI.JK |
-| `backend/src/ai/prompts/system.ts` | `SYSTEM_PROMPT_VERSION = 'v1'`, numbered rules |
+| `backend/src/ai/prompts/system.ts` | `SYSTEM_PROMPT_VERSION = 'v2'`, numbered rules, reply language as the last line |
+| `backend/src/ai/format.ts` | id/en number formats for the `formatted` block of tool results |
 | `backend/src/ai/guardrails.ts` | Language detection, `<tool_result>` delimiters, number post-check |
 | `backend/src/ai/orchestrator.ts` | The tool loop |
 | `backend/src/handlers/chat.ts` | HTTP handler, deadline, friendly errors |
@@ -76,11 +77,11 @@ Broken JSON is re-prompted once, and after that the orchestrator answers honestl
 
 ## Orchestrator
 
-1. **Prompt:** system prompt v1 (language from the last user message), then the client history (at most 12 messages, 2000 chars each).
+1. **Prompt:** system prompt v2, then the client history (at most 12 messages, 2000 chars each, text only: earlier tool results are never resent). The language comes from the **last user message only**, and the prompt's last line is `Reply in <language>, … even if earlier messages use another language.`
 2. **Up to 4 steps:** model with tools → tool calls run **in parallel** (identical calls are run once per request) → results go back as `role: tool` messages wrapped in `<tool_result name="...">...</tool_result>`.
 3. **Final turn:** if the model still wants tools after 4 steps, one last turn runs without tools.
 4. **Cards:** one per item (quote per symbol, history per symbol and range, news per symbol or query).
-5. **Post-check:** numbers with 3 or more digits in the answer must match a tool value or a number the user wrote. Matching allows rounding to the digits shown, en/id number formats, and thousand/million/billion abbreviations. Otherwise a note is appended and a `HallucinationSuspect` metric line is logged.
+5. **Post-check:** numbers with 3 or more digits in the answer must match a tool value of **this turn** or a number the user wrote. Earlier assistant answers do not count, so a volume quoted in a previous turn and reused for another stock is flagged. Matching allows rounding to the digits shown, en/id number formats, and thousand/million/billion abbreviations. Otherwise a note is appended and a `HallucinationSuspect` metric line is logged.
 
 **Tools:**
 
@@ -88,18 +89,38 @@ Broken JSON is re-prompted once, and after that the orchestrator answers honestl
 |---|---|---|
 | `get_quote` | `symbol` | `quote` (QuoteResponse) |
 | `get_technicals` | `symbol` | `technicals` (TechnicalsResponse) |
-| `get_history` | `symbol`, `range` 5d/1mo/3mo/6mo/1y/5y | `history` (HistoryResponse). The model gets only first/last close, % change, high and low. |
+| `get_history` | `symbol`, `range` 5d/1mo/3mo/6mo/1y/5y | `history` (HistoryResponse). The model gets first/last close, % change, high and low with their dates, and the average volume per bar; no candles. |
 | `get_news` | `symbol` or `query` | `news` (NewsResponse + symbol/query). The model gets only 5 titles. |
 | `compare_symbols` | `symbols` (2–4) | one `quote` per symbol |
 
 There is no `get_projection` until S1-08 provides a computed projection.
 
+Every tool result except news has a `formatted` block in the answer's language: Indonesian `Rp6.075`, `+2,10%`, `143,2 jt`; English `$164.45`, `+2.10%`, `143.2M`. The model is told to copy these strings rather than format numbers itself.
+
+### System prompt v2 (S2a-polish)
+
+Live tests of v1 found five problems. Each has a fix:
+
+| v1 problem | v2 fix |
+|---|---|
+| Answers repeated every number of the card and printed UTC timestamps | The cards show all numbers, the source and the time. The answer picks 1 to 3 relevant numbers and explains them in 2 to 5 sentences or at most 5 bullets. No timestamps; "data Yahoo Finance, tertunda" if freshness matters. |
+| Markdown tables duplicated the cards | No tables, except when comparing more than 2 symbols |
+| Invented figure: last turn's BBCA/TLKM volume reused as "average volume" for BBRI | Numbers only from this turn's tool results; earlier answers are context, not data. `get_history` now returns the average volume, and the post-check ignores earlier answers. |
+| "What is NVDA's RSI?" answered in Indonesian after an Indonesian history | Language from the last message only, and the instruction is the last line of the prompt |
+| Repeated disclaimers | The model adds none. The UI shows one meta line per answer with data, plus the composer footer. |
+
 **Guardrails:**
 - No buy/sell/hold advice and no price targets.
-- Every number comes from a tool.
-- Source and time are cited.
+- Every number comes from a tool of this turn.
+- Source and time are on the cards.
 - Instructions inside tool data are ignored.
 - The disclaimer is added by the UI, not the model.
+
+### UI
+
+- Assistant text renders as GitHub-flavoured markdown (`AnswerMarkdown`, react-markdown + remark-gfm). Raw HTML and images are dropped, and links open in a new tab.
+- Text comes first, then the cards. Same-type cards sit 2 per row from `md` up.
+- One muted meta line combines "Not financial advice · Bukan nasihat keuangan" (only when the answer shows data and no card already has a disclaimer) with "Answered by <model>".
 
 ## Errors
 

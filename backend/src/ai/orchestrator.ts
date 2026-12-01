@@ -5,14 +5,13 @@ import type { ChatCard, ChatMessageInput } from '@stockai/shared';
 import { log } from '../lib/http';
 import type { LLMMessage, LLMProvider, LLMUsage, ToolCall } from '../llm/types';
 import { detectLanguage, findUngroundedNumbers, GROUNDING_NOTE, wrapToolResult, type Language } from './guardrails';
-import { SYSTEM_PROMPT_VERSION, systemPromptV1 } from './prompts/system';
+import { SYSTEM_PROMPT_VERSION, systemPrompt } from './prompts/system';
 import { executeToolCall, toolSpecs, TOOLS, type Tool, type ToolExecution } from './tools';
 
 export const MAX_STEPS = 4;
 const MAX_TOKENS = 800;
 const TEMPERATURE = 0.2;
 
-const FINAL_TURN = 'Answer the user now with the data above. Do not call tools.';
 const NO_ANSWER: Record<Language, string> = {
   id: 'Maaf, saya belum bisa menyusun jawaban untuk pertanyaan ini. Coba ulangi dengan kalimat lain.',
   en: "Sorry, I couldn't put together an answer to that. Please try rephrasing your question.",
@@ -70,14 +69,15 @@ export async function runChat({
 }): Promise<ChatResult> {
   const lastUser = [...messages].reverse().find((m) => m.role === 'user')?.content ?? '';
   const language = detectLanguage(lastUser);
-  const system = systemPromptV1({ language, now });
+  const system = systemPrompt({ language, now });
   const specs = toolSpecs(tools);
   const convo: LLMMessage[] = messages.map((m) => ({ role: m.role, content: m.content }));
   const usage: LLMUsage = { inputTokens: 0, outputTokens: 0 };
   const cards = new Map<string, ChatCard>();
   const results = new Map<string, Promise<ToolExecution>>();
   const toolTrace: ToolTraceEntry[] = [];
-  // Numbers the answer may use: this turn's tool results and what the user wrote.
+  // Numbers the answer may use: this turn's tool results and what the user wrote. Earlier assistant answers are
+  // deliberately absent: a figure from a previous turn (e.g. yesterday's volume) must be fetched again.
   const sources: unknown[] = messages.filter((m) => m.role === 'user').map((m) => m.content);
 
   // The model that answered last; the next step starts there, so a busy model is not asked again.
@@ -96,7 +96,7 @@ export async function runChat({
     const key = callKey(call);
     const cached = results.has(key);
     const started = Date.now();
-    if (!cached) results.set(key, executeToolCall(call, tools));
+    if (!cached) results.set(key, executeToolCall(call, tools, undefined, { language }));
     const res = await results.get(key)!;
     toolTrace.push({ name: call.name, arguments: call.arguments, ok: res.ok, cached, ms: Date.now() - started });
     if (res.ok && !cached) for (const card of res.cards) cards.set(cardKey(card), card);
@@ -125,7 +125,7 @@ export async function runChat({
   }
   if (!answered) {
     // Step budget used up while the model still wanted tools: one last turn without them.
-    text = (await ask(false, `${system}\n\n${FINAL_TURN}`)).text;
+    text = (await ask(false, systemPrompt({ language, now, finalTurn: true }))).text;
   }
 
   let answer = text?.trim() || NO_ANSWER[language];

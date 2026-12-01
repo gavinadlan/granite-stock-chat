@@ -135,7 +135,7 @@ Sprint <N> selesai. Baca roadmap/<file-sprint>.md, cek setiap task terhadap kode
 | **S2-04** | Streaming (Function URL + SSE) | 🤖🧠 | 5 | ☐ |
 | **S2-05** | Memori percakapan | 🤖 | 4 | ☐ |
 | **S2-06** | Chat UI baru (stream + kartu + sidebar) | 🤖🧠 | 8 | ☐ |
-| **S2-07** | System prompt + guardrails | 🤖 | 3 | 🟡 PR S2a ([s2-chat-ai.md](s2-chat-ai.md)); belum di-deploy, uji manual watsonx belum tercatat |
+| **S2-07** | System prompt + guardrails | 🤖 | 3 | 🟡 PR S2a; prompt v2 + markdown UI dari uji live ([s2a-polish.md](s2a-polish.md)); belum di-deploy |
 | **S2-08** | Eval set + script eval | 🤖 | 4 | ☐ |
 | **S2-09** | Kuota per user | 🤖 | 2 | ☐ |
 | **S3-01** | Watchlist | 🤖 | 5 | ☐ |
