@@ -31,11 +31,13 @@ client ── POST /v1/chat {messages} + JWT ──> handlers/chat.ts
 - **Models:** an ordered list from SSM `/stockai/<stage>/llm-models` (env `LLM_MODELS`, comma separated; default `ibm/granite-4-h-small`). Dev uses `ibm/granite-4-h-small, meta-llama/llama-3-3-70b-instruct, mistralai/mistral-small-3-1-24b-instruct-2503`.
 - **Model fallback:**
   - On the free plan, Granite 4 H Small can answer `429` with code `consumption_limit_reached`. All free users share a pool of 10 concurrent requests. Llama 3.3 70B on the same account worked.
-  - On **429 or 5xx** the provider moves to the next model, and each model is asked at most once per step.
+  - On **429, 5xx or a per-model timeout** (`MODEL_TIMEOUT_MS`, 10 s per model per step) the provider moves to the next model, and each model is asked at most once per step.
   - The orchestrator passes the model that answered the previous step as `LLMRequest.model`, so later steps of the same request start there and never go back to a busy model.
   - Other errors (400, 401 after one token refresh, 402, 404) do not fall back.
   - All attempts share the request deadline (25 s).
   - When every model fails, the endpoint answers `503 AI_BUSY` with "Layanan AI sedang ramai, coba lagi sebentar."
+  - When the request deadline (25 s) passes while a model is still answering, the endpoint answers `504 AI_TIMEOUT`. The remaining models are not tried, because there is no time left.
+  - Each failure is logged as `watsonx model unavailable, trying next` with `model` and `status` (HTTP code or `timeout`) plus the watsonx error code. The final `chat` log line shows `model` (the one that answered) next to `preferredModel`.
 - **Who answered:** the response has `meta.model`, the model that wrote the final answer. The UI shows it in small text under the answer ("Answered by …"), so a non-Granite answer is visible.
 - **`system.warnings`:** watsonx adds license notices for non-IBM models. These are logged once per model per Lambda container (`watsonx system warnings`) and never shown to users.
 - **Auth:** `POST https://iam.cloud.ibm.com/identity/token` (form `grant_type=urn:ibm:params:oauth:grant-type:apikey`, `apikey=...`). The token is cached in memory per Lambda container until 5 minutes before its `expiration` (epoch seconds). A 401 from the chat API drops the token and retries once.
@@ -59,7 +61,8 @@ client ── POST /v1/chat {messages} + JWT ──> handlers/chat.ts
 
 **Verified in a real test (2026-12):**
 - Granite 4 H Small answers on the free plan but can return 429 `consumption_limit_reached`.
-- `meta-llama/llama-3-3-70b-instruct` answers on the same account.
+- `meta-llama/llama-3-3-70b-instruct` answers on the same account and region.
+- In us-south, `ibm/granite-4-h-small` is the only Granite model that supports `text/chat`, so the fallbacks are non-IBM models.
 
 Hence the model fallback list. The other models also receive `tools`. Mistral's tool calling through this API was not tested; if one model ignores `tools`, it can still answer with `<tool_call>` text, which the parser accepts.
 
@@ -104,7 +107,7 @@ There is no `get_projection` until S1-08 provides a computed projection.
 |---|---|---|---|
 | No/invalid JWT | 401 | Sign in to use this feature. | – |
 | Invalid body | 400 / 413 | field errors | – |
-| Every model busy (429/5xx) | 503 `AI_BUSY` | Layanan AI sedang ramai, coba lagi sebentar. | each model's status and code |
+| Every model busy (429/5xx) or too slow (10 s each) | 503 `AI_BUSY` | Layanan AI sedang ramai, coba lagi sebentar. | each model's status and code |
 | Provider not configured, other 4xx (e.g. 402) | 503 `PROVIDER_UNAVAILABLE` | The AI service is unavailable right now. Please try again in a moment. | reason, status, provider message |
 | Deadline (25 s) | 504 `AI_TIMEOUT` | The AI service took too long to answer. … | reason |
 | A tool fails | 200 | the model explains it (tool error result) | tool name + error |

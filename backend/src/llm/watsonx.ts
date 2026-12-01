@@ -2,7 +2,8 @@
 // Auth: the API key is exchanged for an IAM bearer token, cached in memory until 5 minutes before it expires.
 // Chat: POST {url}/ml/v1/text/chat with native tool calling (`tools` / `tool_calls`); see docs/AI.md.
 // Models are tried in order: a 429 (e.g. "consumption_limit_reached" on the shared free Granite pool) or a 5xx
-// moves on to the next model, never back to one that failed. The caller's signal bounds the total time.
+// moves on to the next model, never back to one that failed. So does a model that takes longer than
+// `modelTimeoutMs`. The caller's signal bounds the total time (25 s per chat request).
 import { log } from '../lib/http';
 import { parseArguments, parseToolReply } from './tool-calls';
 import { LLMError, type LLMMessage, type LLMProvider, type LLMRequest, type LLMResponse, type ToolCall } from './types';
@@ -11,6 +12,8 @@ const IAM_URL = 'https://iam.cloud.ibm.com/identity/token';
 // API version date sent as ?version=. Same default as IBM's Node SDK at the time of writing (docs/AI.md).
 export const API_VERSION = '2026-10-28';
 const TOKEN_MARGIN_MS = 5 * 60 * 1000;
+// Longest wait for one model on one step before trying the next; the request deadline still applies.
+export const MODEL_TIMEOUT_MS = 10_000;
 
 export interface WatsonxOptions {
   apiKey: string;
@@ -20,6 +23,8 @@ export interface WatsonxOptions {
   models: string[];
   fetch?: typeof fetch;
   now?: () => number;
+  /** Per-model, per-step time limit (default MODEL_TIMEOUT_MS). */
+  modelTimeoutMs?: number;
 }
 
 interface WxToolCall {
@@ -36,6 +41,8 @@ interface WxResponse {
 
 /** Statuses that mean "this model cannot answer right now, another one might". */
 const tryNextModel = (status: number) => status === 429 || status >= 500;
+
+const isAbort = (err: unknown) => err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError');
 
 function toWxMessages(system: string, messages: LLMMessage[]): unknown[] {
   return [
@@ -138,8 +145,23 @@ export function createWatsonx(opts: WatsonxOptions): LLMProvider {
     const failures: string[] = [];
     try {
       for (const model of opts.models.slice(from)) {
-        const res = await callModel(model, req);
-        if (res.ok) return toResponse(model, (await res.json()) as WxResponse);
+        const timer = AbortSignal.timeout(opts.modelTimeoutMs ?? MODEL_TIMEOUT_MS);
+        const signal = req.signal ? AbortSignal.any([req.signal, timer]) : timer;
+        let res: Response;
+        let body: WxResponse | undefined;
+        try {
+          res = await callModel(model, { ...req, signal });
+          if (res.ok) body = (await res.json()) as WxResponse;
+        } catch (err) {
+          // Only this model's timer fired: the request deadline has time left, so try the next model.
+          if (isAbort(err) && !req.signal?.aborted) {
+            failures.push(`${model}: timeout`);
+            log('info', 'watsonx model unavailable, trying next', { model, status: 'timeout' });
+            continue;
+          }
+          throw err;
+        }
+        if (body) return toResponse(model, body);
         const code = await errorCode(res);
         if (!tryNextModel(res.status)) throw new LLMError('http', `watsonx ${model} failed (HTTP ${res.status}${code ? ` ${code}` : ''})`, res.status);
         failures.push(`${model}: HTTP ${res.status}${code ? ` ${code}` : ''}`);
@@ -148,7 +170,7 @@ export function createWatsonx(opts: WatsonxOptions): LLMProvider {
       throw new LLMError('busy', `all watsonx models failed (${failures.join('; ')})`, 429);
     } catch (err) {
       if (err instanceof LLMError) throw err;
-      if (err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError')) {
+      if (isAbort(err)) {
         throw new LLMError('timeout', `watsonx request aborted (deadline)${failures.length ? ` after ${failures.join('; ')}` : ''}`);
       }
       throw new LLMError('http', `watsonx request failed: ${err instanceof Error ? err.message : 'unknown error'}`);

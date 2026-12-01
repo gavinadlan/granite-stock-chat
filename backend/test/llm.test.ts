@@ -178,7 +178,8 @@ describe('watsonx provider', () => {
     await expect(llm.chat(req())).rejects.toMatchObject({ reason: 'http', status: 402 });
 
     fetchMock.mockImplementation(async () => { throw Object.assign(new Error('aborted'), { name: 'AbortError' }); });
-    await expect(createWatsonx({ apiKey: 'k', projectId: 'p', url: 'https://x', models: ['m'], fetch: fetchMock as unknown as typeof fetch }).chat(req()))
+    // The request deadline (caller's signal) has passed: a timeout, not a model to skip.
+    await expect(createWatsonx({ apiKey: 'k', projectId: 'p', url: 'https://x', models: ['m'], fetch: fetchMock as unknown as typeof fetch }).chat(req({ signal: AbortSignal.abort() })))
       .rejects.toMatchObject({ reason: 'timeout' });
   });
 });
@@ -188,15 +189,23 @@ describe('watsonx model fallback', () => {
   const busy = () => jsonResponse({ errors: [{ code: 'consumption_limit_reached', message: 'limit' }], status_code: 429 }, 429);
 
   /** Chat replies per model id; IAM always succeeds. Returns the model ids in call order. */
-  function fallbackSetup(byModel: Record<string, () => Response>) {
+  type Responder = () => Response | 'hang';
+  function fallbackSetup(byModel: Record<string, Responder>, modelTimeoutMs?: number) {
     const asked: string[] = [];
     const fetchMock = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
       if (String(url).includes('iam')) return jsonResponse(tokenBody(2_000_000_000));
       const model = JSON.parse(String(init?.body)).model_id as string;
       asked.push(model);
-      return byModel[model]();
+      const reply = byModel[model]();
+      if (reply !== 'hang') return reply;
+      // A model that never answers: settles only when the request's signal aborts, like fetch.
+      return new Promise<Response>((_, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason ?? Object.assign(new Error('aborted'), { name: 'AbortError' })));
+      });
     });
-    const llm = createWatsonx({ apiKey: 'k', projectId: 'p', url: 'https://x', models: MODELS, fetch: fetchMock as unknown as typeof fetch, now: () => 1_000_000_000_000 });
+    const llm = createWatsonx({
+      apiKey: 'k', projectId: 'p', url: 'https://x', models: MODELS, fetch: fetchMock as unknown as typeof fetch, now: () => 1_000_000_000_000, modelTimeoutMs,
+    });
     return { llm, asked };
   }
 
@@ -227,6 +236,27 @@ describe('watsonx model fallback', () => {
     expect(asked).toEqual([MODELS[1]]);
     await llm.chat(req({ model: 'unknown-model' }));
     expect(asked.slice(1)).toEqual(MODELS.slice(0, 2));
+  });
+
+  it('moves on when one model is too slow (per-model timeout)', async () => {
+    const { llm, asked } = fallbackSetup({ [MODELS[0]]: () => 'hang', [MODELS[1]]: () => jsonResponse(chatBody({ content: 'ok' })), [MODELS[2]]: busy }, 20);
+    const r = await llm.chat(req({ signal: AbortSignal.timeout(5_000) }));
+    expect(r.model).toBe(MODELS[1]);
+    expect(asked).toEqual(MODELS.slice(0, 2));
+  });
+
+  it('every model slow or busy is "busy" (503), not a crash', async () => {
+    const { llm, asked } = fallbackSetup({ [MODELS[0]]: () => 'hang', [MODELS[1]]: busy, [MODELS[2]]: () => 'hang' }, 20);
+    const err = await llm.chat(req({ signal: AbortSignal.timeout(5_000) })).catch((e: unknown) => e);
+    expect(err).toMatchObject({ reason: 'busy' });
+    expect((err as Error).message).toMatch(/granite-4-h-small: timeout; .*llama.*: HTTP 429 consumption_limit_reached; .*mistral.*: timeout/);
+    expect(asked).toEqual(MODELS);
+  });
+
+  it('stops at the total deadline without trying the remaining models', async () => {
+    const { llm, asked } = fallbackSetup({ [MODELS[0]]: () => 'hang', [MODELS[1]]: () => jsonResponse(chatBody({ content: 'ok' })), [MODELS[2]]: busy }, 5_000);
+    await expect(llm.chat(req({ signal: AbortSignal.timeout(30) }))).rejects.toMatchObject({ reason: 'timeout' });
+    expect(asked).toEqual([MODELS[0]]);
   });
 
   it('throws LLMError busy when every model is busy', async () => {
