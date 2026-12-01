@@ -1,6 +1,8 @@
 import { forwardRef, useImperativeHandle, useLayoutEffect, useRef } from 'react';
 import { ArrowUp } from 'lucide-react';
+import type { QuotaStatus } from '@stockai/shared';
 import { Button } from '@/components/ui/button';
+import { quotaHint } from '@/lib/quota';
 import { Disclaimer } from './Disclaimer';
 
 const MAX_HEIGHT_PX = 200;
@@ -11,9 +13,12 @@ interface ChatComposerProps {
   onSend: () => void;
   /** A request is running: typing stays possible (and keeps focus), sending is blocked. */
   busy: boolean;
+  /** Today's chat quota, shown as a small hint when known. */
+  quota?: QuotaStatus | null;
 }
 
-export const ChatComposer = forwardRef<HTMLTextAreaElement, ChatComposerProps>(({ value, onChange, onSend, busy }, ref) => {
+
+export const ChatComposer = forwardRef<HTMLTextAreaElement, ChatComposerProps>(({ value, onChange, onSend, busy, quota }, ref) => {
   const textarea = useRef<HTMLTextAreaElement>(null);
   useImperativeHandle(ref, () => textarea.current as HTMLTextAreaElement);
   const canSend = value.trim() !== '' && !busy;
@@ -56,6 +61,11 @@ export const ChatComposer = forwardRef<HTMLTextAreaElement, ChatComposerProps>((
         </Button>
       </form>
       <Disclaimer short className="mt-2 text-center" />
+      {quota && (
+        <p data-testid="quota-hint" className="mt-1 text-center text-xs text-muted-foreground">
+          {quotaHint(quota)}
+        </p>
+      )}
     </div>
   );
 });

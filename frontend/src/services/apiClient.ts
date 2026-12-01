@@ -39,8 +39,12 @@ export function apiPost<T>(path: string, body: unknown, { timeoutMs = DEFAULT_TI
   return request<T>('POST', path, {}, body, timeoutMs);
 }
 
+export function apiDelete<T>(path: string): Promise<T> {
+  return request<T>('DELETE', path, {}, undefined, DEFAULT_TIMEOUT_MS);
+}
+
 async function request<T>(
-  method: 'GET' | 'POST',
+  method: 'GET' | 'POST' | 'DELETE',
   path: string,
   params: Record<string, string | undefined>,
   body: unknown,

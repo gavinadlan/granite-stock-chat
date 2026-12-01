@@ -43,4 +43,14 @@ describe('ChatComposer', () => {
     expect(screen.getByText(/not financial advice/i)).toBeInTheDocument();
     expect(screen.getByText(/bukan nasihat keuangan/i)).toBeInTheDocument();
   });
+
+  it('shows the quota left today, and an honest line when it is used up', () => {
+    const resetAt = '2026-12-02T17:00:00.000Z';
+    const { rerender } = render(<ChatComposer value="" onChange={() => {}} onSend={() => {}} busy={false} quota={{ used: 12, limit: 30, resetAt }} />);
+    expect(screen.getByTestId('quota-hint')).toHaveTextContent('18 of 30 messages left today');
+    rerender(<ChatComposer value="" onChange={() => {}} onSend={() => {}} busy={false} quota={{ used: 30, limit: 30, resetAt }} />);
+    expect(screen.getByTestId('quota-hint')).toHaveTextContent('Daily limit of 30 messages reached · resets 00:00 WIB');
+    rerender(<ChatComposer value="" onChange={() => {}} onSend={() => {}} busy={false} />);
+    expect(screen.queryByTestId('quota-hint')).not.toBeInTheDocument();
+  });
 });
