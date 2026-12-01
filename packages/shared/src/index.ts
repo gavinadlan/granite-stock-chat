@@ -146,3 +146,54 @@ export const ApiErrorBodySchema = z.object({
   requestId: z.string().optional(),
 });
 export type ApiErrorBody = z.infer<typeof ApiErrorBodySchema>;
+
+/**
+ * IDX tickers that can be typed without the .JK suffix (frontend input and chat tools). Guessing from the
+ * first letters sent US tickers such as INTC and ADBE to the wrong exchange, so this is an explicit list;
+ * tickers also used in the US (CTRA, ESSA, BIRD, ...) are left out and need an explicit ".JK".
+ * S4-01 replaces this with full IDX symbol data.
+ */
+export const IDX_TICKERS: ReadonlySet<string> = new Set(
+  `AALI ADHI ADMR ADRO AKRA AMMN AMRT ANTM ARTO ASII ASSA BBCA BBNI BBRI BBTN BBYB BDMN BJBR BJTM BMRI
+   BNGA BNLI BREN BRIS BRPT BSDE BTPS BUKA BUMI CMRY CPIN CUAN DMAS DSNG EMTK ERAA EXCL GGRM GIAA GOTO
+   HMSP HRUM ICBP INCO INDF INKP INTP ISAT ITMG JPFA JSMR KAEF KLBF LPKR LPPF LSIP MAPA MAPI MBMA MDKA
+   MEDC MIKA MNCN MYOR NCKL NISP PGAS PGEO PNBN PTBA PTPP PWON SCMA SIDO SMGR SMRA SRTG SSMS TAPG TBIG
+   TINS TKIM TLKM TOWR TPIA ULTJ UNTR UNVR WIKA WSKT`.split(/\s+/),
+);
+
+// ---- Chat (POST /v1/chat) ------------------------------------------------------------------------
+
+export const CHAT_MAX_MESSAGES = 12;
+export const CHAT_MAX_CHARS = 2000;
+
+export const ChatMessageSchema = z.object({
+  role: z.enum(['user', 'assistant']),
+  content: z.string().trim().min(1).max(CHAT_MAX_CHARS),
+});
+export type ChatMessageInput = z.infer<typeof ChatMessageSchema>;
+
+/** History comes from the client until server-side memory lands (S2b). The last message is the user's question. */
+export const ChatRequestSchema = z.object({
+  messages: z
+    .array(ChatMessageSchema)
+    .min(1)
+    .max(CHAT_MAX_MESSAGES)
+    .refine((m) => m[m.length - 1].role === 'user', { message: 'the last message must be from the user' }),
+});
+export type ChatRequest = z.infer<typeof ChatRequestSchema>;
+
+/** Data cards carry the service response unchanged: the UI renders real numbers, never LLM text. */
+export const ChatCardSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('quote'), data: QuoteResponseSchema }),
+  z.object({ type: z.literal('technicals'), data: TechnicalsResponseSchema }),
+  z.object({ type: z.literal('history'), data: HistoryResponseSchema }),
+  z.object({ type: z.literal('news'), data: NewsResponseSchema.extend({ symbol: z.string().optional(), query: z.string().optional() }) }),
+]);
+export type ChatCard = z.infer<typeof ChatCardSchema>;
+
+export const ChatResponseSchema = z.object({
+  text: z.string(),
+  cards: z.array(ChatCardSchema),
+  usage: z.object({ inputTokens: z.number(), outputTokens: z.number() }),
+});
+export type ChatResponse = z.infer<typeof ChatResponseSchema>;
