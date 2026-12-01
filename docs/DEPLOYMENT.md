@@ -45,8 +45,26 @@ API keys are **never** stored in the repo or in the frontend bundle. Each stage 
 
 | Parameter | Used for |
 |---|---|
-| `/stockai/<stage>/replicate-api-key` | IBM Granite via Replicate |
+| `/stockai/<stage>/replicate-api-key` | IBM Granite via Replicate (projection, chat fallback) |
 | `/stockai/<stage>/news-api-key` | NewsAPI |
+| `/stockai/<stage>/watsonx-api-key` | IBM watsonx.ai API key (SecureString), chat |
+| `/stockai/<stage>/watsonx-project-id` | watsonx.ai project id (String) |
+| `/stockai/<stage>/watsonx-url` | watsonx.ai regional URL (String), e.g. `https://us-south.ml.cloud.ibm.com` |
+| `/stockai/<stage>/llm-provider` | Chat provider (String): `watsonx` or `replicate` |
+
+The four chat parameters must exist before any deploy or `serverless package`. Create them without the value
+ever appearing in your shell history (`read -rs` prompts silently):
+```bash
+STAGE=dev
+read -rs WX_KEY && aws ssm put-parameter --region us-east-1 --type SecureString --overwrite \
+  --name "/stockai/$STAGE/watsonx-api-key" --value "$WX_KEY" && unset WX_KEY
+read -r WX_PROJECT && aws ssm put-parameter --region us-east-1 --type String --overwrite \
+  --name "/stockai/$STAGE/watsonx-project-id" --value "$WX_PROJECT"
+aws ssm put-parameter --region us-east-1 --type String --overwrite \
+  --name "/stockai/$STAGE/watsonx-url" --value "https://us-south.ml.cloud.ibm.com"
+aws ssm put-parameter --region us-east-1 --type String --overwrite \
+  --name "/stockai/$STAGE/llm-provider" --value "watsonx"
+```
 
 Create or rotate a secret:
 ```bash

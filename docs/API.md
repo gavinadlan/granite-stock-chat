@@ -12,7 +12,7 @@ This document describes the API endpoints for the Stock Market Chatbot backend.
 
 ## Authentication
 
-Market data is public. Endpoints that cost money per call (the LLM projection) need a Cognito token:
+Market data is public. Endpoints that cost money per call (the LLM projection and chat) need a Cognito token:
 
 ```
 Authorization: Bearer <Cognito access token>
@@ -24,7 +24,7 @@ API Gateway's JWT authorizer (`cognitoJwt`) checks the signature, `exp`, `iss`
 `401 {"message":"Unauthorized"}` before the Lambda runs. Handlers are protected by default too: a route
 deployed without the authorizer answers `401 { "error": { "code": "UNAUTHORIZED" } }`.
 
-Future endpoints (watchlist, alerts, chat) are protected.
+Future endpoints (watchlist, alerts) are protected too.
 
 > serverless-offline does not verify JWTs unless started with `--ignoreJWTSignature`, so protected routes
 > answer 401 locally. Test them on the dev stage.
@@ -42,6 +42,7 @@ Both paths run the same handler and return the same body and query parameters.
 | `GET /v1/history` | (none) | Public |
 | `GET /v1/news` | `GET /market-news` | Public |
 | `GET /v1/health` | `GET /health` | Public |
+| `POST /v1/chat` | (none) | Cognito JWT |
 
 Response shapes are defined as zod schemas in `packages/shared/src/index.ts`.
 
@@ -289,6 +290,38 @@ curl "http://localhost:3001/v1/history?symbol=AAPL&range=5d&interval=1h"
 - No candles available returns `503 PROVIDER_UNAVAILABLE`; unknown symbol returns `404 NOT_FOUND`.
 - `Cache-Control: public, max-age=60` for intraday intervals, `300` for `1d`/`1wk`.
 
+### 6. Chat (AI)
+
+Signed-in users only. IBM Granite answers with data fetched by tools. Every number in `cards` comes from the
+services above; the model only explains. Design, providers and guardrails: [AI.md](AI.md).
+
+**Endpoint**: `POST /v1/chat`
+
+**Body** (`ChatRequestSchema`): `messages`, newest last, 1 to 12 items, `role` `user` | `assistant`,
+`content` 1 to 2000 characters. The last message must be from the user. Body at most 64 KB (`413`).
+Until S2b the client sends the history; the server stores nothing.
+
+```bash
+curl -X POST "$API/v1/chat" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"messages":[{"role":"user","content":"harga BBCA?"},{"role":"assistant","content":"BBCA di Rp9.875."},{"role":"user","content":"kalau TLKM gimana?"}]}'
+```
+
+**Response** (`ChatResponseSchema`, values illustrative):
+```json
+{
+  "text": "TLKM di Rp2.730, naik 0,7% (Yahoo Finance, 27 Nov 2026 16:00 WIB, data tertunda).",
+  "cards": [{ "type": "quote", "data": { "symbol": "TLKM.JK", "price": 2730, "currency": "IDR", "source": "Yahoo Finance", "asOf": "2026-11-27T09:00:00.000Z" } }],
+  "usage": { "inputTokens": 1830, "outputTokens": 64 }
+}
+```
+
+`cards[].type` is `quote`, `technicals`, `history` or `news`, and `data` is the matching endpoint response
+unchanged (`news` adds `symbol` or `query`). `Cache-Control: no-store`.
+
+**Errors**: `400` invalid body, `401` no token, `503 PROVIDER_UNAVAILABLE` when the AI provider is down or
+not configured, `504 AI_TIMEOUT` when the answer takes longer than 25 s. Messages never contain provider
+details such as status codes.
+
 ---
 
 ## Error Responses
@@ -323,8 +356,8 @@ AWS WAF and are deferred.
 ## CORS
 
 CORS is answered by API Gateway (`provider.httpApi.cors` in `backend/serverless.yml`): origins from
-`custom.allowedOrigins.<stage>` only (never `*`), headers `Content-Type` and `Authorization`, methods `GET`
-and `OPTIONS`, preflight cached 10 minutes. Handlers send no `Access-Control-*` headers, so the header is
+`custom.allowedOrigins.<stage>` only (never `*`), headers `Content-Type` and `Authorization`, methods `GET`,
+`POST` and `OPTIONS`, preflight cached 10 minutes. Handlers send no `Access-Control-*` headers, so the header is
 never duplicated.
 
 ---

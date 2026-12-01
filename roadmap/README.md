@@ -129,13 +129,13 @@ Sprint <N> selesai. Baca roadmap/<file-sprint>.md, cek setiap task terhadap kode
 | **S1-08** | Proyeksi kuantitatif (ganti prediksi acak) | 🤖 | 4 | ☐ |
 | **S1-09** | Observability (Powertools, alarm, budget) | 🤝 | 3 | ☐ |
 | **S1-10** | Frontend API client + TanStack Query | 🤖 | 4 | ☐ |
-| **S2-01** | LLM provider abstraction + Granite | 🤝 | 4 | ☐ |
-| **S2-02** | Tool registry (zod) | 🤖 | 3 | ☐ |
-| **S2-03** | Chat orchestrator | 🤖🧠 | 8 | ☐ |
+| **S2-01** | LLM provider abstraction + Granite | 🤝 | 4 | 🟡 PR S2a ([s2-chat-ai.md](s2-chat-ai.md)); belum di-deploy, uji manual watsonx belum tercatat |
+| **S2-02** | Tool registry (zod) | 🤖 | 3 | 🟡 PR S2a ([s2-chat-ai.md](s2-chat-ai.md)); belum di-deploy, uji manual watsonx belum tercatat; tanpa get_projection & search_symbol |
+| **S2-03** | Chat orchestrator | 🤖🧠 | 8 | 🟡 PR S2a ([s2-chat-ai.md](s2-chat-ai.md)); belum di-deploy, uji manual watsonx belum tercatat; non-streaming |
 | **S2-04** | Streaming (Function URL + SSE) | 🤖🧠 | 5 | ☐ |
 | **S2-05** | Memori percakapan | 🤖 | 4 | ☐ |
 | **S2-06** | Chat UI baru (stream + kartu + sidebar) | 🤖🧠 | 8 | ☐ |
-| **S2-07** | System prompt + guardrails | 🤖 | 3 | ☐ |
+| **S2-07** | System prompt + guardrails | 🤖 | 3 | 🟡 PR S2a ([s2-chat-ai.md](s2-chat-ai.md)); belum di-deploy, uji manual watsonx belum tercatat |
 | **S2-08** | Eval set + script eval | 🤖 | 4 | ☐ |
 | **S2-09** | Kuota per user | 🤖 | 2 | ☐ |
 | **S3-01** | Watchlist | 🤖 | 5 | ☐ |

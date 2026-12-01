@@ -13,7 +13,7 @@ StockAI adalah asisten chat pasar saham berbasis AI (IBM Granite) dengan data ha
 - **Frontend**: React 18, Vite, TypeScript, Tailwind, shadcn/Radix, TanStack Query, AWS Amplify (Cognito), React Router.
 - **Desain**: token "Granite" di `frontend/src/index.css` (light & dark), font Archivo variable self-host lewat `@fontsource-variable/archivo` (judul/ticker/harga besar: `font-condensed`, angka: `tabular-nums`). Pakai token semantik, jangan `dark:` atau warna Tailwind hardcode; `up`/`down` hanya untuk arah harga. Skala font/radius baru wajib didaftarkan juga di `frontend/src/lib/utils.ts`.
 - **Backend**: AWS Lambda (Node.js 20), Serverless Framework v3, API Gateway HTTP API (v2, JWT authorizer Cognito), DynamoDB, Cognito, region `us-east-1`.
-- **Data**: Yahoo Finance (chart endpoint), Alpha Vantage, NewsAPI. **AI**: IBM Granite via Replicate.
+- **Data**: Yahoo Finance (chart endpoint), Alpha Vantage, NewsAPI. **AI**: IBM Granite via watsonx.ai (`ibm/granite-4-h-small`, chat `POST /v1/chat`), Replicate sebagai cadangan.
 
 ## Struktur
 npm workspaces monorepo (satu `package-lock.json` di root, Node 20 lihat `.nvmrc`):
@@ -27,14 +27,16 @@ frontend/            React app (src/components, pages, services, hooks, lib)
 backend/             Lambda backend (TypeScript, bundled by serverless-esbuild) + serverless.yml
   src/handlers/      tipis: validasi query → panggil service → response (/v1/* + alias lama s/d S1-10);
                      wajib login secara default, route publik pakai { public: true } + tanpa authorizer di serverless.yml
-  src/services/      logika bisnis (dipakai handler & tool AI di Sprint 2)
+  src/services/      logika bisnis (dipakai handler & tool AI)
   src/providers/     klien Yahoo chart, NewsAPI, Replicate
+  src/llm/           provider LLM chat: watsonx (utama), replicate (cadangan), parser tool-call
+  src/ai/            orchestrator chat, tools, normalisasi simbol, prompts/system.ts, guardrails (docs/AI.md)
   src/domain/        fungsi murni (indicators/, candles.ts)
   src/lib/           config (env zod, cold start), http (wrapper handler payload 2.0, error), auth (getUserId), validation,
                      db (DynamoDB stockai-<stage> + key builders), cache (getOrSet read-through), market-hours
   test/              Vitest (*.test.ts)
 packages/shared/     @stockai/shared: zod schema + tipe response (frontend & backend)
-docs/                API.md, DEPLOYMENT.md (secrets), design/ (mockup final), legacy/ (panduan lama)
+docs/                API.md, AI.md (chat/LLM), DEPLOYMENT.md (secrets), design/ (mockup final), legacy/ (panduan lama)
 scripts/             skrip dev (legacy/ = skrip deploy lama, dihapus di S5-03)
 roadmap/             Roadmap & prompt eksekusi
 ```

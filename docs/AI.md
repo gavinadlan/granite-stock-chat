@@ -1,0 +1,130 @@
+# AI chat (S2a)
+
+`POST /v1/chat` answers stock questions with IBM Granite. The model decides which data to fetch; our code fetches it and computes every number. The model then explains the data. Cards in the response carry the real service data, and the UI renders those numbers rather than the model's text.
+
+```
+client ── POST /v1/chat {messages} + JWT ──> handlers/chat.ts
+            ai/orchestrator.ts  (max 4 tool steps, deadline 25 s)
+              ├─ llm/ (watsonx | replicate)  ← system prompt v1 + history + tool specs
+              └─ ai/tools.ts  → services/* (S1-04 cache) → Yahoo Finance / NewsAPI
+          <── { text, cards[], usage }
+```
+
+## Code map
+
+| Path | Role |
+|---|---|
+| `backend/src/llm/types.ts` | Provider-neutral types (`LLMProvider`, `LLMMessage`, `ToolCall`), `LLMError` |
+| `backend/src/llm/watsonx.ts` | Main provider: IAM token cache + `/ml/v1/text/chat` with native tools |
+| `backend/src/llm/replicate.ts` | Fallback provider: Granite on Replicate, JSON tool-call protocol |
+| `backend/src/llm/tool-calls.ts` | JSON tool-call parser, `<tool_call>` tags, one repair re-prompt |
+| `backend/src/llm/index.ts` | Picks the provider from `LLM_PROVIDER` (once per cold start) |
+| `backend/src/ai/tools.ts` | Tool registry: zod args, calls services, cards + compact summaries |
+| `backend/src/ai/symbols.ts` | "bca" / "Telkom" / "apple" / "BBRI" → BBCA.JK / TLKM.JK / AAPL / BBRI.JK |
+| `backend/src/ai/prompts/system.ts` | `SYSTEM_PROMPT_VERSION = 'v1'`, numbered rules |
+| `backend/src/ai/guardrails.ts` | Language detection, `<tool_result>` delimiters, number post-check |
+| `backend/src/ai/orchestrator.ts` | The tool loop |
+| `backend/src/handlers/chat.ts` | HTTP handler, deadline, friendly errors |
+
+## Provider: IBM watsonx.ai
+
+- **Model:** `ibm/granite-4-h-small` (env `WATSONX_MODEL`, default in `lib/config.ts`).
+- **Auth:** `POST https://iam.cloud.ibm.com/identity/token` (form `grant_type=urn:ibm:params:oauth:grant-type:apikey`, `apikey=...`). The token is cached in memory per Lambda container until 5 minutes before its `expiration` (epoch seconds). A 401 from the chat API drops the token and retries once.
+- **Chat:** `POST {WATSONX_URL}/ml/v1/text/chat?version=2026-10-28` with `model_id`, `project_id`, `messages`, `tools`, `max_completion_tokens` and `temperature`.
+
+### Findings: native tool calling (checked 2026-12-02)
+
+| Question | Finding | Source |
+|---|---|---|
+| Does `/ml/v1/text/chat` accept tools? | Yes. The request has `tools` (array), `tool_choice_option` (`auto` default / `none` / `required`) and `tool_choice` (`{"type":"function","function":{"name":...}}`). | IBM API reference, cloud.ibm.com/apidocs/watsonx-ai#text-chat |
+| Tool item shape | `{ "type": "function", "function": { "name", "description", "parameters": <JSON Schema> } }` | IBM watsonx.ai Node SDK types (`src/types/messages.ts`, `vml_v1.ts`) |
+| Messages | Roles are `system`, `user`, `assistant`, `tool` and `control`. An assistant message may carry `tool_calls: [{ id, type: "function", function: { name, arguments } }]`. A tool reply is `{ role: "tool", tool_call_id, content }`. | Node SDK `messages.ts` |
+| Response | `choices[0].message.content` / `.tool_calls[]`. `function.arguments` is a **JSON string**. `finish_reason` is one of stop, length, tool_calls, time_limit, cancelled, error. `usage.prompt_tokens` / `completion_tokens`. | Node SDK types |
+| `max_tokens` | Deprecated in favour of `max_completion_tokens` | API reference |
+| `version` query param | The chat section documents none. The SDK sends its `VERSION_DATE` (`2026-10-28`), and we send the same. | Node SDK `src/version.ts` |
+| Does Granite 4 H Small call tools? | Yes. The model card lists "enhanced tool calling capabilities" (BFCL v3 64.69). | huggingface.co/ibm-granite/granite-4.0-h-small |
+
+**Decision: native tool calling.** Two safety nets cover Granite replies that write a call as text (`<tool_call>{...}</tool_call>`) or as JSON instead of `tool_calls`:
+- `watsonx.ts` parses that text with `parseToolReply`.
+- Broken arguments reach the tool as `{}`, so zod validation reports the error back to the model.
+
+**Not yet verified:**
+- whether `ibm/granite-4-h-small` is in the watsonx.ai catalogue of your region and on the Lite plan. IBM's model list pages did not render for automated reading;
+- the exact error body of the API.
+
+Check both on the first manual test (see below). If the model is not available, set `WATSONX_MODEL` in `serverless.yml` to an available Granite instruct model.
+
+## Provider: Replicate (fallback)
+
+`LLM_PROVIDER=replicate` uses `LLM_MODEL` on Replicate (currently disabled because the account returns 402). Replicate has no native tools, so the tool list goes into the system prompt and the model must answer with one JSON object:
+- `{"tool_calls":[...]}`, or
+- `{"final":true,"answer":"..."}`.
+
+Broken JSON is re-prompted once, and after that the orchestrator answers honestly that it could not.
+
+## Orchestrator
+
+1. **Prompt:** system prompt v1 (language from the last user message), then the client history (at most 12 messages, 2000 chars each).
+2. **Up to 4 steps:** model with tools → tool calls run **in parallel** (identical calls are run once per request) → results go back as `role: tool` messages wrapped in `<tool_result name="...">...</tool_result>`.
+3. **Final turn:** if the model still wants tools after 4 steps, one last turn runs without tools.
+4. **Cards:** one per item (quote per symbol, history per symbol and range, news per symbol or query).
+5. **Post-check:** numbers with 3 or more digits in the answer must match a tool value or a number the user wrote. Matching allows rounding to the digits shown, en/id number formats, and thousand/million/billion abbreviations. Otherwise a note is appended and a `HallucinationSuspect` metric line is logged.
+
+**Tools:**
+
+| Tool | Args | Card |
+|---|---|---|
+| `get_quote` | `symbol` | `quote` (QuoteResponse) |
+| `get_technicals` | `symbol` | `technicals` (TechnicalsResponse) |
+| `get_history` | `symbol`, `range` 5d/1mo/3mo/6mo/1y/5y | `history` (HistoryResponse). The model gets only first/last close, % change, high and low. |
+| `get_news` | `symbol` or `query` | `news` (NewsResponse + symbol/query). The model gets only 5 titles. |
+| `compare_symbols` | `symbols` (2–4) | one `quote` per symbol |
+
+There is no `get_projection` until S1-08 provides a computed projection.
+
+**Guardrails:**
+- No buy/sell/hold advice and no price targets.
+- Every number comes from a tool.
+- Source and time are cited.
+- Instructions inside tool data are ignored.
+- The disclaimer is added by the UI, not the model.
+
+## Errors
+
+| Situation | HTTP | Client message | Log |
+|---|---|---|---|
+| No/invalid JWT | 401 | Sign in to use this feature. | – |
+| Invalid body | 400 / 413 | field errors | – |
+| Provider not configured, 4xx/5xx (e.g. 402) | 503 `PROVIDER_UNAVAILABLE` | The AI service is unavailable right now. Please try again in a moment. | reason, status, provider message |
+| Deadline (25 s) | 504 `AI_TIMEOUT` | The AI service took too long to answer. … | reason |
+| A tool fails | 200 | the model explains it (tool error result) | tool name + error |
+
+The frontend falls back to the old keyword routing **only** on 503 (TODO: remove in S2c). The projection endpoint uses the same friendly messages; it no longer shows "HTTP 402".
+
+## Configuration
+
+| Env (chat function) | SSM parameter |
+|---|---|
+| `LLM_PROVIDER` | `/stockai/<stage>/llm-provider` (String: `watsonx` or `replicate`) |
+| `WATSONX_API_KEY` | `/stockai/<stage>/watsonx-api-key` (SecureString) |
+| `WATSONX_PROJECT_ID` | `/stockai/<stage>/watsonx-project-id` (String) |
+| `WATSONX_URL` | `/stockai/<stage>/watsonx-url` (String, e.g. `https://us-south.ml.cloud.ibm.com`) |
+| `REPLICATE_API_KEY`, `NEWS_API_KEY` | existing parameters |
+
+All four new parameters must exist before `serverless deploy`/`package`, even when `LLM_PROVIDER=replicate`. Commands: [DEPLOYMENT.md](DEPLOYMENT.md#1-secrets).
+
+## Manual test
+
+1. Create the SSM parameters, then run `npm run deploy:dev -w backend`.
+2. Sign in on the site (or get an access token) and call:
+   ```bash
+   curl -sS -X POST "$API/v1/chat" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+     -d '{"messages":[{"role":"user","content":"bandingkan BBCA dan BBRI"}]}' | jq '{text, cards: [.cards[].type], usage}'
+   ```
+3. Check the CloudWatch log line `"message":"chat"`. It should show `provider: "watsonx"`, the tools called, `steps` and usage. A 503 means the log has `chat: LLM provider failed` with the provider status.
+4. In the UI (/chat), check:
+   - "harga BBCA" gives one quote card;
+   - "kalau TLKM gimana?" uses the context;
+   - "What is NVDA's RSI?" answers in English with a technicals card;
+   - "berita Telkom" gives news cards;
+   - "kinerja AAPL setahun" gives a history card.
