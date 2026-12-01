@@ -12,12 +12,32 @@ provider:
     STAGE: ${sls:stage}
     # Replicate model id; verify the latest IBM Granite instruct model at replicate.com/ibm-granite
     LLM_MODEL: ${env:LLM_MODEL, 'ibm-granite/granite-3.3-8b-instruct'}
-    ALLOWED_ORIGINS: ${self:custom.allowedOrigins.${sls:stage}}
     # Single table for cache now, user data from Sprint 2 (design: roadmap/sprint-1-backend-data.md S1-04).
     TABLE_NAME: !Ref StockAiTable
     # Secrets are resolved at deploy time from SSM Parameter Store.
     # See docs/DEPLOYMENT.md#1-secrets. Never hardcode values here.
     # Each key is injected only into the function that uses it (see `functions:` below).
+  # API Gateway v2 (HTTP API), $default stage: URLs have no /dev or /prod prefix.
+  httpApi:
+    # API Gateway answers preflight and adds the CORS headers; handlers send none (no duplicate headers).
+    cors:
+      allowedOrigins: ${self:custom.allowedOrigins.${sls:stage}}
+      allowedHeaders:
+        - Content-Type
+        - Authorization
+      allowedMethods:
+        - GET
+        - OPTIONS
+      maxAge: 600
+    authorizers:
+      # Cognito tokens. API Gateway checks signature, exp, iss and that aud (ID token)
+      # or client_id (access token, what apiClient.ts sends) is the app client below.
+      cognitoJwt:
+        type: jwt
+        identitySource: $request.header.Authorization
+        issuerUrl: !Join ['', ['https://cognito-idp.', '${aws:region}', '.amazonaws.com/', !Ref UserPool]]
+        audience:
+          - !Ref UserPoolClient
   iam:
     role:
       statements:
@@ -40,28 +60,18 @@ provider:
             - !Join ['/', [!GetAtt StockAiTable.Arn, 'index', '*']]
 
 custom:
-  # Comma-separated origins allowed to call the API (validated in src/lib/config.ts, checked in src/lib/http.ts).
-  # The live site currently talks to the dev stage, so dev allows it too.
+  # Origins allowed by API Gateway CORS (never *). The live site currently talks to the dev stage, so dev allows it too.
   allowedOrigins:
-    dev: http://localhost:5173,http://localhost:8080,https://stockai.gavinadlan.my.id
-    prod: https://stockai.gavinadlan.my.id
-  # Point-in-time recovery costs extra; only prod holds data worth restoring.
-  pitr:
-    dev: false
-    prod: true
-  # Same list for API Gateway preflight (OPTIONS) responses.
-  corsOrigins:
     dev:
       - http://localhost:5173
       - http://localhost:8080
       - https://stockai.gavinadlan.my.id
     prod:
       - https://stockai.gavinadlan.my.id
-  cors: &cors
-    origins: ${self:custom.corsOrigins.${sls:stage}}
-    headers:
-      - Content-Type
-      - Authorization
+  # Point-in-time recovery costs extra; only prod holds data worth restoring.
+  pitr:
+    dev: false
+    prod: true
   esbuild:
     bundle: true
     minify: false
@@ -84,46 +94,47 @@ package:
 functions:
   # Each function serves its /v1 route plus the legacy path as an alias.
   # Legacy paths are removed in S1-10 once the frontend uses /v1.
+  # Public routes have no authorizer and their handler passes { public: true }.
+  # Every other route (projection now; watchlist, alerts, chat later) needs `authorizer: { name: cognitoJwt }`;
+  # the handler wrapper also answers 401 without a verified user, so a forgotten authorizer fails closed.
   health:
     handler: src/handlers/health.handler
     events:
-      - http:
+      - httpApi:
           path: /v1/health
-          method: get
-          cors: *cors
-      - http:
+          method: GET
+      - httpApi:
           path: /health
-          method: get
-          cors: *cors
+          method: GET
     timeout: 5
     memorySize: 128
 
   quote:
     handler: src/handlers/quote.handler
     events:
-      - http:
+      - httpApi:
           path: /v1/quote
-          method: get
-          cors: *cors
-      - http:
+          method: GET
+      - httpApi:
           path: /stock-price
-          method: get
-          cors: *cors
+          method: GET
     timeout: 15
     memorySize: 256
 
   projection:
     handler: src/handlers/projection.handler
     events:
-      - http:
+      - httpApi:
           path: /v1/projection
-          method: get
-          cors: *cors
-      - http:
+          method: GET
+          authorizer:
+            name: cognitoJwt
+      - httpApi:
           path: /ai-prediction
-          method: get
-          cors: *cors
-    # API Gateway REST integrations time out at 29s; keep the function below that.
+          method: GET
+          authorizer:
+            name: cognitoJwt
+    # API Gateway integrations time out at 30s (HTTP API); keep the function below that.
     # Budget: quote <= 5s + LLM deadline 18s (see src/services/projection.ts).
     timeout: 28
     memorySize: 512
@@ -133,14 +144,12 @@ functions:
   technicals:
     handler: src/handlers/technicals.handler
     events:
-      - http:
+      - httpApi:
           path: /v1/technicals
-          method: get
-          cors: *cors
-      - http:
+          method: GET
+      - httpApi:
           path: /technical-analysis
-          method: get
-          cors: *cors
+          method: GET
     timeout: 15
     memorySize: 256
 
@@ -148,24 +157,21 @@ functions:
     handler: src/handlers/history.handler
     events:
       # New route, no legacy alias.
-      - http:
+      - httpApi:
           path: /v1/history
-          method: get
-          cors: *cors
+          method: GET
     timeout: 15
     memorySize: 256
 
   news:
     handler: src/handlers/news.handler
     events:
-      - http:
+      - httpApi:
           path: /v1/news
-          method: get
-          cors: *cors
-      - http:
+          method: GET
+      - httpApi:
           path: /market-news
-          method: get
-          cors: *cors
+          method: GET
     timeout: 15
     memorySize: 256
     environment:
@@ -173,15 +179,6 @@ functions:
 
 resources:
   Resources:
-    ApiGatewayRestApi:
-      Type: AWS::ApiGateway::RestApi
-      Properties:
-        Name: StockMarketChatbotAPI
-        Description: API for Stock Market Chatbot
-        EndpointConfiguration:
-          Types:
-            - REGIONAL
-
     # Cognito User Pool
     UserPool:
       Type: AWS::Cognito::UserPool
@@ -272,6 +269,17 @@ resources:
           - AttributeName: userId
             KeyType: HASH
         BillingMode: PAY_PER_REQUEST
+
+  # Serverless v3 has no throttle setting for httpApi, so extend the generated $default stage.
+  # Properties merge shallowly: DefaultRouteSettings is replaced, hence DetailedMetricsEnabled is repeated.
+  # Limits are global for the stage (all clients together), not per IP; per-IP needs WAF (deferred).
+  extensions:
+    HttpApiStage:
+      Properties:
+        DefaultRouteSettings:
+          DetailedMetricsEnabled: false
+          ThrottlingBurstLimit: 50
+          ThrottlingRateLimit: 20
 
   Outputs:
     UserPoolId:

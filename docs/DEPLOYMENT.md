@@ -86,11 +86,14 @@ After successful deployment, you'll see output like:
 
 ```
 endpoints:
-  GET - https://abc123def4.execute-api.us-east-1.amazonaws.com/dev/stock-price
-  GET - https://abc123def4.execute-api.us-east-1.amazonaws.com/dev/ai-prediction
-  GET - https://abc123def4.execute-api.us-east-1.amazonaws.com/dev/technical-analysis
-  GET - https://abc123def4.execute-api.us-east-1.amazonaws.com/dev/market-news
+  GET - https://abc123def4.execute-api.us-east-1.amazonaws.com/v1/quote
+  GET - https://abc123def4.execute-api.us-east-1.amazonaws.com/stock-price
+  GET - https://abc123def4.execute-api.us-east-1.amazonaws.com/v1/projection
+  ...
 ```
+
+The API is an HTTP API on the `$default` stage: there is no `/dev` prefix. Each stage (dev, prod) is a
+separate API with its own id. The base URL is also in the stack output `HttpApiUrl`.
 
 ### 5. Update Frontend Configuration
 
@@ -103,7 +106,7 @@ touch .env.local
 
 Add the API Gateway URL and Cognito IDs (public values only, see `frontend/.env.example`):
 ```bash
-VITE_API_URL=https://abc123def4.execute-api.us-east-1.amazonaws.com/dev
+VITE_API_URL=https://abc123def4.execute-api.us-east-1.amazonaws.com
 VITE_AWS_REGION=us-east-1
 VITE_USER_POOL_ID=us-east-1_XXXXXXXXX
 VITE_USER_POOL_CLIENT_ID=XXXXXXXXXXXXXXXXXXXXXXXXXX
@@ -113,12 +116,44 @@ Never add third-party API keys to the frontend: they would be shipped to every v
 ### 6. Test Deployment
 
 ```bash
-# Test stock price endpoint
-curl "https://abc123def4.execute-api.us-east-1.amazonaws.com/dev/stock-price?symbol=AAPL"
+API=https://abc123def4.execute-api.us-east-1.amazonaws.com
 
-# Test AI prediction endpoint
-curl "https://abc123def4.execute-api.us-east-1.amazonaws.com/dev/ai-prediction?symbol=TSLA&timeframe=1%20week"
+# Public: 200
+curl "$API/v1/quote?symbol=AAPL"
+
+# Protected: 401 without a token, 200 with a Cognito access token
+curl -i "$API/v1/projection?symbol=TSLA&timeframe=1w"
+curl -H "Authorization: Bearer $TOKEN" "$API/v1/projection?symbol=TSLA&timeframe=1w"
 ```
+
+### 7. Cutover from REST API to HTTP API (S1-02a, one time)
+
+Deploying S1-02a replaces the REST API with an HTTP API in the same stack. **The old REST URL
+(`.../dev/...`) stops working at once** and the new URL has a new id and no stage prefix. The live site
+calls the dev stage, so keep the gap short (target < 10 minutes):
+
+1. Have everything ready first: the PR branch checked out, an admin AWS profile, `frontend/.env.local` open,
+   and the S3 bucket and CloudFront distribution ids at hand.
+2. Deploy dev: `npm run deploy:dev -w backend`. Copy the new base URL from the output (`HttpApiUrl`).
+3. Set `VITE_API_URL` in `frontend/.env.local` to the new URL (no `/dev`), then `npm run build -w frontend`.
+4. Check that the bundle contains the new URL: `grep -l "<api-id>.execute-api" frontend/dist/assets/*.js`.
+5. `aws s3 sync frontend/dist s3://<bucket> --delete`, then `aws cloudfront create-invalidation --distribution-id <id> --paths "/*"`.
+6. Verify:
+   - public routes answer 200 (`/v1/health`, `/v1/quote?symbol=AAPL`, `/v1/history?symbol=AAPL`);
+   - `/v1/projection` without a token answers 401;
+   - after signing in on the live site, an AI outlook in chat answers 200;
+   - CORS from `https://stockai.gavinadlan.my.id`: response has a single `access-control-allow-origin`,
+     including on the 401 (`curl -i -H "Origin: https://stockai.gavinadlan.my.id" "$API/v1/projection?symbol=AAPL"`);
+   - preflight: `curl -i -X OPTIONS -H "Origin: https://stockai.gavinadlan.my.id" -H "Access-Control-Request-Method: GET" -H "Access-Control-Request-Headers: authorization" "$API/v1/projection"` answers 204 with the CORS headers.
+
+**Rollback** (if a check fails and cannot be fixed quickly):
+
+1. `git checkout main` (the commit before S1-02a) and `npm run deploy:dev -w backend`. The REST API comes back,
+   but with a **new id**: take the URL from the deploy output (it ends in `/dev`).
+2. Set `VITE_API_URL` to that URL, rebuild the frontend, sync S3 and invalidate CloudFront as above.
+3. Cognito, the DynamoDB tables and their data are not touched by either direction (tables use `Retain`).
+
+Prod follows the same steps once dev is verified.
 
 ## Production Deployment
 
@@ -133,7 +168,7 @@ npm run deploy:prod
 
 Update `.env.local` with production URL:
 ```bash
-VITE_AWS_API_URL=https://abc123def4.execute-api.us-east-1.amazonaws.com/prod
+VITE_API_URL=https://<prod-api-id>.execute-api.us-east-1.amazonaws.com
 ```
 
 ### 3. Build Frontend for Production
@@ -227,8 +262,13 @@ npm run logs -- -f marketNews
    ```
 
 5. **CORS errors**
-   - API Gateway CORS is configured in serverless.yml
+   - CORS is answered by API Gateway (`provider.httpApi.cors`); allowed origins are `custom.allowedOrigins.<stage>` in serverless.yml
+   - Handlers must not add `Access-Control-*` headers (a duplicate header makes browsers reject the response)
    - Check browser console for specific errors
+
+6. **401 on the AI outlook**
+   - The route needs a Cognito access token; sign in again (tokens expire)
+   - serverless-offline does not verify JWTs by default, so this route answers 401 locally
 
 ### Debug Commands
 

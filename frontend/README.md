@@ -49,7 +49,7 @@ A modern React frontend for the Stock Market AI Assistant, built with Vite, Type
    Edit `.env.local`. Only public values belong here (they are bundled into the site).
    API keys live on the backend (SSM Parameter Store), never in `VITE_*` variables.
    ```
-   VITE_API_URL=https://<api-id>.execute-api.us-east-1.amazonaws.com/dev
+   VITE_API_URL=https://<api-id>.execute-api.us-east-1.amazonaws.com
    VITE_USER_POOL_ID=us-east-1_xxxxxxxxx
    VITE_USER_POOL_CLIENT_ID=xxxxxxxxxxxxxxxxxxxxxxxxxx
    ```
