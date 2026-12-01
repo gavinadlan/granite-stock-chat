@@ -24,6 +24,10 @@ export const unauthorized = (message: string) => new HttpError(401, 'UNAUTHORIZE
 export const notFound = (message: string) => new HttpError(404, 'NOT_FOUND', message);
 export const unavailable = (message: string) => new HttpError(503, 'PROVIDER_UNAVAILABLE', message);
 
+// Friendly messages for LLM failures; provider details (status codes, 402, ...) are logged, never sent.
+export const AI_UNAVAILABLE = 'The AI service is unavailable right now. Please try again in a moment.';
+export const AI_TIMEOUT = 'The AI service took too long to answer. Please try again in a moment.';
+
 type Claims = Record<string, string | number | boolean | string[] | undefined>;
 
 /** The parts of an HTTP API (v2) event we read. Header names arrive lowercase; paths have no stage prefix. */

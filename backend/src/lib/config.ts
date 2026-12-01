@@ -11,8 +11,16 @@ const optionalSecret = z
 
 const EnvSchema = z.object({
   STAGE: z.string().min(1),
+  // Chat LLM backend, chosen per stage in SSM (/stockai/{stage}/llm-provider). Replicate is the fallback adapter.
+  LLM_PROVIDER: z.enum(['watsonx', 'replicate']).default('watsonx'),
+  // Replicate model id (projection endpoint and the Replicate chat adapter).
   LLM_MODEL: z.string().min(1).default('ibm-granite/granite-3.3-8b-instruct'),
   REPLICATE_API_KEY: optionalSecret,
+  WATSONX_API_KEY: optionalSecret,
+  WATSONX_PROJECT_ID: optionalSecret,
+  // Regional endpoint, e.g. https://us-south.ml.cloud.ibm.com
+  WATSONX_URL: z.string().url().optional().or(z.literal('').transform(() => undefined)),
+  WATSONX_MODEL: z.string().min(1).default('ibm/granite-4-h-small'),
   NEWS_API_KEY: optionalSecret,
   // DynamoDB table (serverless.yml). Unset in unit tests: the cache is then skipped.
   TABLE_NAME: z.string().optional().transform((v) => v || undefined),

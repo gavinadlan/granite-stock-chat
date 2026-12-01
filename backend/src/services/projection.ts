@@ -4,7 +4,8 @@
 // statistical projection computed from real data; the LLM only explains it.
 import type { ProjectionResponse } from '@stockai/shared';
 import { config } from '../lib/config';
-import { HttpError, unavailable } from '../lib/http';
+import { AI_TIMEOUT, AI_UNAVAILABLE, HttpError, log, unavailable } from '../lib/http';
+import { LLMError } from '../llm/types';
 import type { Timeframe } from '../lib/validation';
 import { runPrediction } from '../providers/replicate';
 import { getQuote } from '../providers/yahoo';
@@ -41,18 +42,27 @@ export async function projection(symbol: string, tf: Timeframe): Promise<Project
   const timeframe = TIMEFRAME_LABEL[tf];
   const model = config.LLM_MODEL;
   const apiKey = config.REPLICATE_API_KEY;
-  if (!apiKey) throw unavailable('AI provider is not configured');
+  if (!apiKey) {
+    log('error', 'projection: REPLICATE_API_KEY is not set');
+    throw unavailable(AI_UNAVAILABLE);
+  }
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), DEADLINE_MS);
   let text: string;
   try {
     const prompt = buildPrompt(quote.symbol, quote.price, quote.currency, timeframe);
-    text = await runPrediction({ apiKey, model, prompt }, controller.signal);
+    text = (await runPrediction({ apiKey, model, prompt }, controller.signal)).text;
   } catch (err) {
     if (err instanceof HttpError) throw err;
     const timedOut = err instanceof Error && err.name === 'AbortError';
-    throw unavailable(timedOut ? 'AI provider timed out' : 'AI provider request failed');
+    // Provider details (HTTP 402, ...) go to the log only; the client gets a friendly message.
+    log('error', 'projection: LLM provider failed', {
+      reason: timedOut ? 'timeout' : err instanceof LLMError ? err.reason : 'unknown',
+      status: err instanceof LLMError ? err.status : undefined,
+      error: err instanceof Error ? err.message : undefined,
+    });
+    throw unavailable(timedOut ? AI_TIMEOUT : AI_UNAVAILABLE);
   } finally {
     clearTimeout(timer);
   }

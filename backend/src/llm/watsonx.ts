@@ -1,0 +1,129 @@
+// IBM watsonx.ai chat client (plain fetch, no SDK). Main chat provider.
+// Auth: the API key is exchanged for an IAM bearer token, cached in memory until 5 minutes before it expires.
+// Chat: POST {url}/ml/v1/text/chat with native tool calling (`tools` / `tool_calls`); see docs/AI.md.
+import { parseArguments, parseToolReply } from './tool-calls';
+import { LLMError, type LLMMessage, type LLMProvider, type LLMRequest, type LLMResponse, type ToolCall } from './types';
+
+const IAM_URL = 'https://iam.cloud.ibm.com/identity/token';
+// API version date sent as ?version=. Same default as IBM's Node SDK at the time of writing (docs/AI.md).
+export const API_VERSION = '2026-10-28';
+const TOKEN_MARGIN_MS = 5 * 60 * 1000;
+
+export interface WatsonxOptions {
+  apiKey: string;
+  projectId: string;
+  url: string;
+  model: string;
+  fetch?: typeof fetch;
+  now?: () => number;
+}
+
+interface WxToolCall {
+  id?: string;
+  function?: { name?: string; arguments?: unknown };
+}
+
+interface WxResponse {
+  choices?: { message?: { content?: string | null; tool_calls?: WxToolCall[] }; finish_reason?: string }[];
+  usage?: { prompt_tokens?: number; completion_tokens?: number };
+}
+
+function toWxMessages(system: string, messages: LLMMessage[]): unknown[] {
+  return [
+    { role: 'system', content: system },
+    ...messages.map((m) => {
+      if (m.role === 'tool') return { role: 'tool', tool_call_id: m.toolCallId, content: m.content };
+      if (m.role === 'assistant' && m.toolCalls?.length) {
+        return {
+          role: 'assistant',
+          ...(m.content ? { content: m.content } : {}),
+          tool_calls: m.toolCalls.map((c) => ({
+            id: c.id,
+            type: 'function',
+            function: { name: c.name, arguments: JSON.stringify(c.arguments) },
+          })),
+        };
+      }
+      return { role: m.role, content: m.content };
+    }),
+  ];
+}
+
+export function createWatsonx(opts: WatsonxOptions): LLMProvider {
+  const doFetch = opts.fetch ?? fetch;
+  const now = opts.now ?? Date.now;
+  const base = opts.url.replace(/\/+$/, '');
+  let token: { value: string; refreshAt: number } | null = null;
+
+  async function getToken(signal?: AbortSignal): Promise<string> {
+    if (token && now() < token.refreshAt) return token.value;
+    const res = await doFetch(IAM_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+      body: new URLSearchParams({ grant_type: 'urn:ibm:params:oauth:grant-type:apikey', apikey: opts.apiKey }).toString(),
+      signal,
+    });
+    if (!res.ok) throw new LLMError('http', `IBM IAM token request failed (HTTP ${res.status})`, res.status);
+    const body = (await res.json()) as { access_token?: string; expiration?: number; expires_in?: number };
+    if (!body.access_token) throw new LLMError('bad_response', 'IBM IAM response has no access_token');
+    // `expiration` is epoch seconds; fall back to expires_in (seconds from now), then to one hour.
+    const expiresAt = body.expiration ? body.expiration * 1000 : now() + (body.expires_in ?? 3600) * 1000;
+    token = { value: body.access_token, refreshAt: expiresAt - TOKEN_MARGIN_MS };
+    return token.value;
+  }
+
+  async function chat(req: LLMRequest): Promise<LLMResponse> {
+    const send = async (accessToken: string) =>
+      doFetch(`${base}/ml/v1/text/chat?version=${API_VERSION}`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({
+          model_id: opts.model,
+          project_id: opts.projectId,
+          messages: toWxMessages(req.system, req.messages),
+          ...(req.tools?.length
+            ? { tools: req.tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } })) }
+            : {}),
+          max_completion_tokens: req.maxTokens,
+          temperature: req.temperature,
+        }),
+        signal: req.signal,
+      });
+
+    try {
+      let res = await send(await getToken(req.signal));
+      if (res.status === 401) {
+        // Token revoked or clock skew: fetch a fresh one once.
+        token = null;
+        res = await send(await getToken(req.signal));
+      }
+      if (!res.ok) throw new LLMError('http', `watsonx chat failed (HTTP ${res.status})`, res.status);
+      const body = (await res.json()) as WxResponse;
+      const message = body.choices?.[0]?.message;
+      if (!message) throw new LLMError('bad_response', 'watsonx response has no choices');
+      const usage = { inputTokens: body.usage?.prompt_tokens ?? 0, outputTokens: body.usage?.completion_tokens ?? 0 };
+
+      if (message.tool_calls?.length) {
+        const toolCalls: ToolCall[] = [];
+        for (const c of message.tool_calls) {
+          const args = parseArguments(c.function?.arguments);
+          // A call with broken arguments is passed on with an empty object; tool validation then reports it to the model.
+          if (c.function?.name) toolCalls.push({ id: c.id || `call_${toolCalls.length}`, name: c.function.name, arguments: args ?? {} });
+        }
+        if (toolCalls.length) return { toolCalls, text: message.content || undefined, usage };
+      }
+      // Granite sometimes writes calls as text (<tool_call>{...}</tool_call>) instead of tool_calls.
+      const parsed = parseToolReply(message.content ?? '');
+      if (parsed.kind === 'tools') return { toolCalls: parsed.calls, usage };
+      return { text: parsed.kind === 'final' ? parsed.text : undefined, usage };
+    } catch (err) {
+      if (err instanceof LLMError) throw err;
+      if (err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError')) {
+        throw new LLMError('timeout', 'watsonx request aborted (deadline)');
+      }
+      throw new LLMError('http', `watsonx request failed: ${err instanceof Error ? err.message : 'unknown error'}`);
+    }
+  }
+
+  return { name: 'watsonx', model: opts.model, chat };
+}

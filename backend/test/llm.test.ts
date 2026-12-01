@@ -1,0 +1,193 @@
+import { describe, expect, it, vi } from 'vitest';
+import { loadConfig } from '../src/lib/config';
+import { createProvider } from '../src/llm';
+import { transcript } from '../src/llm/replicate';
+import { REPAIR_PROMPT, completeWithJsonTools, parseArguments, parseToolReply } from '../src/llm/tool-calls';
+import { LLMError, type LLMRequest } from '../src/llm/types';
+import { API_VERSION, createWatsonx } from '../src/llm/watsonx';
+
+const usage = { inputTokens: 1, outputTokens: 1 };
+const req = (extra: Partial<LLMRequest> = {}): LLMRequest => ({
+  system: 'sys',
+  messages: [{ role: 'user', content: 'price of AAPL?' }],
+  tools: [{ name: 'get_quote', description: 'Quote', parameters: { type: 'object' } }],
+  maxTokens: 100,
+  temperature: 0,
+  ...extra,
+});
+
+describe('parseToolReply (JSON protocol)', () => {
+  it('reads tool_calls, also inside a ```json fence', () => {
+    for (const text of [
+      '{"tool_calls":[{"name":"get_quote","arguments":{"symbol":"AAPL"}}]}',
+      '```json\n{"tool_calls":[{"name":"get_quote","arguments":{"symbol":"AAPL"}}]}\n```',
+    ]) {
+      const r = parseToolReply(text);
+      expect(r.kind).toBe('tools');
+      if (r.kind === 'tools') expect(r.calls.map((c) => [c.name, c.arguments])).toEqual([['get_quote', { symbol: 'AAPL' }]]);
+    }
+  });
+  it("reads Granite's <tool_call> tags, several calls and string arguments", () => {
+    const r = parseToolReply('<tool_call>{"name":"get_quote","arguments":"{\\"symbol\\":\\"BBCA\\"}"}</tool_call>\n<tool_call>{"name":"get_quote","arguments":{"symbol":"BBRI"}}</tool_call>');
+    expect(r.kind === 'tools' && r.calls.map((c) => c.arguments.symbol)).toEqual(['BBCA', 'BBRI']);
+    if (r.kind === 'tools') expect(new Set(r.calls.map((c) => c.id)).size).toBe(2);
+  });
+  it('treats {"final":true,"answer"} and plain prose as the final answer', () => {
+    expect(parseToolReply('{"final":true,"answer":"Done."}')).toEqual({ kind: 'final', text: 'Done.' });
+    expect(parseToolReply('AAPL is up today.')).toEqual({ kind: 'final', text: 'AAPL is up today.' });
+  });
+  it('flags broken JSON as invalid', () => {
+    expect(parseToolReply('{"tool_calls":[{"name":"get_quote","arguments":{"symbol":')).toEqual({ kind: 'invalid' });
+    expect(parseToolReply('{"tool_calls":[{"arguments":{}}]}')).toEqual({ kind: 'invalid' });
+    expect(parseToolReply('<tool_call>{oops}</tool_call>')).toEqual({ kind: 'invalid' });
+  });
+  it('parseArguments accepts objects and JSON strings only', () => {
+    expect(parseArguments('{"symbol":"AAPL"}')).toEqual({ symbol: 'AAPL' });
+    expect(parseArguments(undefined)).toEqual({});
+    expect(parseArguments('not json')).toBeNull();
+    expect(parseArguments('[1]')).toBeNull();
+  });
+});
+
+describe('completeWithJsonTools (repair)', () => {
+  it('re-prompts once when the JSON is broken, then uses the repaired reply', async () => {
+    const complete = vi.fn()
+      .mockResolvedValueOnce({ text: '{"tool_calls":[{"name":"get_quote"', usage })
+      .mockResolvedValueOnce({ text: '{"tool_calls":[{"name":"get_quote","arguments":{"symbol":"AAPL"}}]}', usage });
+    const r = await completeWithJsonTools(complete, req());
+    expect(r.toolCalls?.[0]).toMatchObject({ name: 'get_quote', arguments: { symbol: 'AAPL' } });
+    expect(r.usage).toEqual({ inputTokens: 2, outputTokens: 2 });
+    expect(complete.mock.calls[0][0]).toContain('{"tool_calls"');
+    expect(complete.mock.calls[1][1].at(-1)).toEqual({ role: 'user', content: REPAIR_PROMPT });
+  });
+  it('gives up after one repair: no text, no tool calls', async () => {
+    const complete = vi.fn().mockResolvedValue({ text: '{broken', usage });
+    const r = await completeWithJsonTools(complete, req());
+    expect(complete).toHaveBeenCalledTimes(2);
+    expect(r.text).toBeUndefined();
+    expect(r.toolCalls).toBeUndefined();
+  });
+  it('without tools the reply is plain text', async () => {
+    const complete = vi.fn().mockResolvedValue({ text: 'Hello', usage });
+    expect((await completeWithJsonTools(complete, req({ tools: undefined }))).text).toBe('Hello');
+  });
+});
+
+describe('replicate transcript', () => {
+  it('flattens user, assistant tool calls and tool results', () => {
+    const t = transcript([
+      { role: 'user', content: 'Hi' },
+      { role: 'assistant', content: '', toolCalls: [{ id: 'c1', name: 'get_quote', arguments: { symbol: 'AAPL' } }] },
+      { role: 'tool', toolCallId: 'c1', name: 'get_quote', content: '<tool_result>{}</tool_result>' },
+    ]);
+    expect(t).toContain('User: Hi');
+    expect(t).toContain('"tool_calls":[{"name":"get_quote"');
+    expect(t).toContain('Tool result (get_quote):');
+    expect(t.endsWith('Assistant:')).toBe(true);
+  });
+});
+
+// ---- watsonx --------------------------------------------------------------------------------
+
+const jsonResponse = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+const tokenBody = (expiration: number) => ({ access_token: `tok-${expiration}`, expiration, expires_in: 3600 });
+const chatBody = (message: Record<string, unknown>) => ({
+  choices: [{ message: { role: 'assistant', ...message }, finish_reason: 'stop' }],
+  usage: { prompt_tokens: 12, completion_tokens: 3 },
+});
+
+function setup(now: { t: number }) {
+  const fetchMock = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+    void init;
+    if (String(url).includes('iam.cloud.ibm.com')) return jsonResponse(tokenBody(Math.floor(now.t / 1000) + 3600));
+    return jsonResponse(chatBody({ content: 'ok' }));
+  });
+  const llm = createWatsonx({
+    apiKey: 'key', projectId: 'proj', url: 'https://us-south.ml.cloud.ibm.com/', model: 'ibm/granite-4-h-small',
+    fetch: fetchMock as unknown as typeof fetch, now: () => now.t,
+  });
+  const iamCalls = () => fetchMock.mock.calls.filter(([u]) => String(u).includes('iam')).length;
+  return { llm, fetchMock, iamCalls };
+}
+
+describe('watsonx provider', () => {
+  it('exchanges the API key for an IAM token and reuses it until 5 minutes before expiry', async () => {
+    const now = { t: 1_000_000_000_000 };
+    const { llm, fetchMock, iamCalls } = setup(now);
+    await llm.chat(req());
+    await llm.chat(req());
+    expect(iamCalls()).toBe(1);
+
+    const [iamUrl, iamInit] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(iamUrl).toBe('https://iam.cloud.ibm.com/identity/token');
+    expect(String(iamInit.body)).toContain('grant_type=urn%3Aibm%3Aparams%3Aoauth%3Agrant-type%3Aapikey');
+
+    now.t += 54 * 60 * 1000; // 6 minutes left: still cached
+    await llm.chat(req());
+    expect(iamCalls()).toBe(1);
+    now.t += 2 * 60 * 1000; // 4 minutes left: refresh
+    await llm.chat(req());
+    expect(iamCalls()).toBe(2);
+  });
+
+  it('sends model, project, system prompt and native tools to /ml/v1/text/chat', async () => {
+    const { llm, fetchMock } = setup({ t: 1_000_000_000_000 });
+    await llm.chat(req({
+      messages: [
+        { role: 'user', content: 'AAPL?' },
+        { role: 'assistant', content: '', toolCalls: [{ id: 'c1', name: 'get_quote', arguments: { symbol: 'AAPL' } }] },
+        { role: 'tool', toolCallId: 'c1', name: 'get_quote', content: 'data' },
+      ],
+    }));
+    const [url, init] = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(url).toBe(`https://us-south.ml.cloud.ibm.com/ml/v1/text/chat?version=${API_VERSION}`);
+    expect((init.headers as Record<string, string>).Authorization).toMatch(/^Bearer tok-/);
+    const body = JSON.parse(String(init.body));
+    expect(body).toMatchObject({ model_id: 'ibm/granite-4-h-small', project_id: 'proj', max_completion_tokens: 100 });
+    expect(body.tools[0]).toEqual({ type: 'function', function: { name: 'get_quote', description: 'Quote', parameters: { type: 'object' } } });
+    expect(body.messages[0]).toEqual({ role: 'system', content: 'sys' });
+    expect(body.messages[2].tool_calls[0]).toEqual({ id: 'c1', type: 'function', function: { name: 'get_quote', arguments: '{"symbol":"AAPL"}' } });
+    expect(body.messages[3]).toEqual({ role: 'tool', tool_call_id: 'c1', content: 'data' });
+  });
+
+  it('parses native tool_calls (arguments as a JSON string) and usage', async () => {
+    const { llm, fetchMock } = setup({ t: 1_000_000_000_000 });
+    fetchMock.mockImplementation(async (url: string | URL | Request) =>
+      String(url).includes('iam')
+        ? jsonResponse(tokenBody(2_000_000_000))
+        : jsonResponse(chatBody({ content: null, tool_calls: [{ id: 'x1', type: 'function', function: { name: 'get_quote', arguments: '{"symbol":"BBCA"}' } }] })),
+    );
+    const r = await llm.chat(req());
+    expect(r.toolCalls).toEqual([{ id: 'x1', name: 'get_quote', arguments: { symbol: 'BBCA' } }]);
+    expect(r.usage).toEqual({ inputTokens: 12, outputTokens: 3 });
+  });
+
+  it('falls back to <tool_call> text when the model writes calls as content', async () => {
+    const { llm, fetchMock } = setup({ t: 1_000_000_000_000 });
+    fetchMock.mockImplementation(async (url: string | URL | Request) =>
+      String(url).includes('iam')
+        ? jsonResponse(tokenBody(2_000_000_000))
+        : jsonResponse(chatBody({ content: '<tool_call>{"name":"get_news","arguments":{"symbol":"TLKM"}}</tool_call>' })),
+    );
+    expect((await llm.chat(req())).toolCalls?.[0]).toMatchObject({ name: 'get_news', arguments: { symbol: 'TLKM' } });
+  });
+
+  it('turns HTTP errors and aborts into LLMError (status kept for logs)', async () => {
+    const { llm, fetchMock } = setup({ t: 1_000_000_000_000 });
+    fetchMock.mockImplementation(async (url: string | URL | Request) => (String(url).includes('iam') ? jsonResponse(tokenBody(2_000_000_000)) : jsonResponse({}, 402)));
+    await expect(llm.chat(req())).rejects.toMatchObject({ reason: 'http', status: 402 });
+
+    fetchMock.mockImplementation(async () => { throw Object.assign(new Error('aborted'), { name: 'AbortError' }); });
+    await expect(createWatsonx({ apiKey: 'k', projectId: 'p', url: 'https://x', model: 'm', fetch: fetchMock as unknown as typeof fetch }).chat(req()))
+      .rejects.toMatchObject({ reason: 'timeout' });
+  });
+});
+
+describe('createProvider', () => {
+  it('picks the provider from LLM_PROVIDER and fails clearly without credentials', () => {
+    expect(() => createProvider(loadConfig({ STAGE: 't' }))).toThrow(LLMError);
+    expect(createProvider(loadConfig({ STAGE: 't', WATSONX_API_KEY: 'k', WATSONX_PROJECT_ID: 'p', WATSONX_URL: 'https://us-south.ml.cloud.ibm.com' })).name).toBe('watsonx');
+    expect(createProvider(loadConfig({ STAGE: 't', LLM_PROVIDER: 'replicate', REPLICATE_API_KEY: 'r' })).name).toBe('replicate');
+    expect(() => loadConfig({ STAGE: 't', LLM_PROVIDER: 'openai' })).toThrow(/LLM_PROVIDER/);
+  });
+});
