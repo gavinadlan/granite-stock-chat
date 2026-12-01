@@ -102,6 +102,52 @@ describe('ChatInterface', () => {
     ]);
   });
 
+  it('renders the AI answer as markdown, keyword answers as plain text', async () => {
+    chat.mockResolvedValueOnce(reply({ content: 'BBCA **naik** tipis.', model: 'ibm/granite-4-h-small' }));
+    renderChat();
+    fireEvent.change(composer(), { target: { value: 'harga BBCA' } });
+    fireEvent.keyDown(composer(), { key: 'Enter' });
+    expect((await screen.findByText('naik')).tagName).toBe('STRONG');
+    // No cards: no disclaimer, only the model.
+    expect(screen.getByTestId('answer-meta')).toHaveTextContent(/^Answered by ibm\/granite-4-h-small$/);
+
+    chat.mockResolvedValueOnce(reply({ content: 'Plain **text**' }));
+    fireEvent.change(composer(), { target: { value: 'AAPL' } });
+    fireEvent.keyDown(composer(), { key: 'Enter' });
+    expect(await screen.findByText('Plain **text**')).toBeInTheDocument();
+  });
+
+  it('shows two cards of one type side by side and no extra disclaimer next to a technicals card', async () => {
+    const asOf = '2026-11-27T09:00:00.000Z';
+    const history = (symbol: string) => ({
+      type: 'history' as const,
+      data: {
+        data: { symbol, currency: 'IDR', exchangeTimezone: 'Asia/Jakarta', range: '1mo' as const, interval: '1d' as const, candles: [
+          { t: 1_764_000_000, o: 1, h: 2, l: 1, c: 1, v: 1 }, { t: 1_764_086_400, o: 1, h: 2, l: 1, c: 2, v: 1 },
+        ] },
+        meta: { source: 'Yahoo Finance', asOf },
+      },
+    });
+    const technicals = {
+      type: 'technicals' as const,
+      data: {
+        symbol: 'BBCA.JK', currency: 'IDR', price: 9875, rsi: 55, macd: { macd: 1, signal: 1, histogram: 0 },
+        movingAverages: { sma20: 1, sma50: 1, sma200: null }, support: 1, resistance: 2, trend: 'neutral' as const,
+        signals: [], candlesUsed: 250, method: 'RSI(14)', source: 'Yahoo Finance', asOf, lastUpdated: asOf, warnings: [],
+      },
+    };
+    chat.mockResolvedValueOnce(reply({ content: 'Perbandingan sebulan.', model: 'm', cards: [history('BBCA.JK'), history('BBRI.JK'), technicals] }));
+    renderChat();
+    fireEvent.change(composer(), { target: { value: 'bandingkan BBCA dan BBRI sebulan' } });
+    fireEvent.keyDown(composer(), { key: 'Enter' });
+
+    const row = await screen.findByTestId('card-row-history');
+    expect(row).toHaveClass('grid', 'md:grid-cols-2');
+    expect(within(row).getAllByRole('article')).toHaveLength(2);
+    // The technicals card prints the disclaimer itself, so the meta line only names the model.
+    expect(screen.getByTestId('answer-meta')).toHaveTextContent(/^Answered by m$/);
+  });
+
   it('shows the busy notice above a basic fallback answer, without "Answered by"', async () => {
     chat.mockResolvedValueOnce(reply({ content: "Here's the current price for AAPL:", notice: 'AI sedang ramai, ini jawaban data dasar.' }));
     renderChat();
@@ -152,8 +198,14 @@ describe('ChatInterface', () => {
     expect(screen.getByRole('article', { name: 'BBCA.JK price history, 1M' })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /BCA posts record profit/ })).toHaveAttribute('href', 'https://example.com/a');
     expect(screen.getAllByText(/Bank Central Asia/).length).toBeGreaterThan(0);
-    expect(screen.getAllByText(/Bukan nasihat keuangan/).length).toBeGreaterThan(1);
-    expect(screen.getByText('Answered by meta-llama/llama-3-3-70b-instruct')).toBeInTheDocument();
+    // One meta line: disclaimer + model, muted; the composer footer keeps its own disclaimer.
+    const meta = screen.getByTestId('answer-meta');
+    expect(meta).toHaveTextContent('Not financial advice · Bukan nasihat keuangan · Answered by meta-llama/llama-3-3-70b-instruct');
+    expect(meta).toHaveClass('text-muted-foreground');
+    // Text first, then the cards.
+    const answer = screen.getByText('BBCA naik tipis hari ini.');
+    const card = screen.getByRole('article', { name: 'BBCA.JK price history, 1M' });
+    expect(answer.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it('prefills the composer from ?q= without sending', () => {

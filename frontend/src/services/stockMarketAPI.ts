@@ -2,16 +2,8 @@
 // All data comes from our backend (see apiClient.ts). When data is unavailable
 // we say so; we never fabricate prices, indicators, predictions or news.
 // Chat goes to the LLM orchestrator (POST /v1/chat); the keyword router below is only its fallback.
-import {
-  CHAT_MAX_CHARS,
-  CHAT_MAX_MESSAGES,
-  type ChatCard,
-  type ChatMessageInput,
-  type ChatResponse,
-  type HistoryInterval,
-  type HistoryRange,
-  type HistoryResponse,
-} from '@stockai/shared';
+import type { ChatCard, ChatMessageInput, ChatResponse, HistoryInterval, HistoryRange, HistoryResponse } from '@stockai/shared';
+import { CHAT_MAX_CHARS, CHAT_MAX_MESSAGES } from '@stockai/shared/constants';
 import { apiGet, apiPost, ApiError } from './apiClient';
 import { formatSymbol } from '@/lib/symbolUtils';
 import { API_CONSTANTS } from '@/lib/constants';

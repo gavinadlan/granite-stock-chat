@@ -8,8 +8,8 @@ import { Sheet } from '@/components/ui/sheet';
 import { ChatComposer } from './ChatComposer';
 import { ChatEmptyState } from './ChatEmptyState';
 import { ChatHeader } from './ChatHeader';
+import { AnswerMarkdown } from './AnswerMarkdown';
 import { DataSourceBadge } from './DataSourceBadge';
-import { Disclaimer } from './Disclaimer';
 import { HistoryCard } from './HistoryCard';
 import { MessageBubble } from './MessageBubble';
 import { MessageSkeleton } from './MessageSkeleton';
@@ -62,16 +62,52 @@ function ChatCardView({ card }: { card: ChatCard }) {
   }
 }
 
+/** Cards grouped by type, in order of first appearance: two quotes or two histories form one group. */
+function groupByType(cards: ChatCard[]): ChatCard[][] {
+  const groups = new Map<ChatCard['type'], ChatCard[]>();
+  for (const card of cards) groups.set(card.type, [...(groups.get(card.type) ?? []), card]);
+  return [...groups.values()];
+}
+
+/** Text first, then cards; same-type cards (e.g. a comparison) share a row from md up, stacked on mobile. */
 function MessageCards({ cards }: { cards: ChatCard[] }) {
-  // TechnicalAnalysisCard carries its own disclaimer; every other AI answer gets the short one from the UI.
-  const hasTechnicals = cards.some((c) => c.type === 'technicals');
   return (
-    <div className="mt-3 space-y-3">
-      {cards.map((card, i) => (
-        <ChatCardView key={`${card.type}-${i}`} card={card} />
-      ))}
-      {!hasTechnicals && <Disclaimer short />}
+    <div className="mt-4 space-y-3">
+      {groupByType(cards).map((group) =>
+        group.length > 1 ? (
+          <div key={group[0].type} data-testid={`card-row-${group[0].type}`} className="grid gap-3 md:grid-cols-2">
+            {group.map((card, i) => (
+              <ChatCardView key={i} card={card} />
+            ))}
+          </div>
+        ) : (
+          <ChatCardView key={group[0].type} card={group[0]} />
+        ),
+      )}
     </div>
+  );
+}
+
+// Cards that already print the financial disclaimer themselves.
+const CARDS_WITH_DISCLAIMER = new Set<ChatCard['type']>(['technicals']);
+
+/**
+ * One muted meta line under an AI answer: the disclaimer when the answer shows data (unless a card in it
+ * already has one) and the model that answered. Nothing for answers without data or model.
+ */
+function AnswerMeta({ cards, model }: { cards?: ChatCard[]; model?: string }) {
+  const disclaimer = !!cards?.length && !cards.some((c) => CARDS_WITH_DISCLAIMER.has(c.type));
+  if (!disclaimer && !model) return null;
+  return (
+    <p data-testid="answer-meta" className="mt-3 text-xs text-muted-foreground [overflow-wrap:anywhere]">
+      {disclaimer && (
+        <>
+          Not financial advice · <span lang="id">Bukan nasihat keuangan</span>
+        </>
+      )}
+      {disclaimer && model && ' · '}
+      {model && <>Answered by {model}</>}
+    </p>
   );
 }
 
@@ -143,10 +179,15 @@ export function ChatInterface() {
                 )}
                 <div>
                   {message.notice && <p className="mb-1 text-xs text-muted-foreground">{message.notice}</p>}
-                  <MessageBubble message={message} onRetry={(text) => handleSendMessage(text)} />
+                  <MessageBubble
+                    message={message}
+                    onRetry={(text) => handleSendMessage(text)}
+                    // AI answers are markdown; keyword fallback and error texts stay plain.
+                    body={message.model ? <AnswerMarkdown text={message.content} /> : undefined}
+                  />
                   {message.data && <MessageData data={message.data} />}
-                  {message.cards && <MessageCards cards={message.cards} />}
-                  {message.model && <p className="mt-2 text-xs text-muted-foreground [overflow-wrap:anywhere]">Answered by {message.model}</p>}
+                  {message.cards && message.cards.length > 0 && <MessageCards cards={message.cards} />}
+                  <AnswerMeta cards={message.cards} model={message.model} />
                 </div>
               </div>
             ))}

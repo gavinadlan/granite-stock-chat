@@ -7,9 +7,11 @@ interface MessageBubbleProps {
   message: ChatMessage;
   /** Called with the original user text when the user clicks "Try again". */
   onRetry?: (text: string) => void;
+  /** Rendered assistant content (e.g. markdown) instead of the plain text. */
+  body?: React.ReactNode;
 }
 
-export function MessageBubble({ message, onRetry }: MessageBubbleProps) {
+export function MessageBubble({ message, onRetry, body }: MessageBubbleProps) {
   const { content, error, isUser } = message;
 
   if (isUser) {
@@ -23,10 +25,17 @@ export function MessageBubble({ message, onRetry }: MessageBubbleProps) {
 
   return (
     <div>
-      <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">
-        <span className="sr-only">StockAI: </span>
-        {content}
-      </p>
+      {body ? (
+        <div>
+          <span className="sr-only">StockAI: </span>
+          {body}
+        </div>
+      ) : (
+        <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">
+          <span className="sr-only">StockAI: </span>
+          {content}
+        </p>
+      )}
       {error?.signIn && (
         <Button variant="outline" size="sm" className="mt-2" asChild>
           <Link to="/login">

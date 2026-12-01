@@ -1,6 +1,6 @@
 // Indonesian stock detection utilities
 
-import { IDX_TICKERS } from '@stockai/shared';
+import { IDX_TICKERS } from '@stockai/shared/constants';
 import { STOCK_SYMBOL_CONSTANTS } from './constants';
 
 /** True for known IDX tickers written without an exchange suffix. */
