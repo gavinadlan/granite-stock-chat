@@ -112,7 +112,9 @@ There is no `get_projection` until S1-08 provides a computed projection.
 | Deadline (25 s) | 504 `AI_TIMEOUT` | The AI service took too long to answer. … | reason |
 | A tool fails | 200 | the model explains it (tool error result) | tool name + error |
 
-The frontend falls back to the old keyword routing **only** on 503, which includes `AI_BUSY` (TODO: remove in S2c). The projection endpoint uses the same friendly messages; it no longer shows "HTTP 402".
+The frontend falls back to the old keyword routing **only** on 503 (TODO: remove in S2c):
+- On `AI_BUSY`, the basic answer gets a small note above it, "AI sedang ramai, ini jawaban data dasar.", and has no "Answered by" line, because no model answered.
+- Other 503s fall back without a note. The projection endpoint uses the same friendly messages; it no longer shows "HTTP 402".
 
 ## Configuration
 

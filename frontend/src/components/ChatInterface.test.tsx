@@ -102,6 +102,18 @@ describe('ChatInterface', () => {
     ]);
   });
 
+  it('shows the busy notice above a basic fallback answer, without "Answered by"', async () => {
+    chat.mockResolvedValueOnce(reply({ content: "Here's the current price for AAPL:", notice: 'AI sedang ramai, ini jawaban data dasar.' }));
+    renderChat();
+    fireEvent.change(composer(), { target: { value: 'price of AAPL' } });
+    fireEvent.keyDown(composer(), { key: 'Enter' });
+
+    const notice = await screen.findByText('AI sedang ramai, ini jawaban data dasar.');
+    const answer = screen.getByText("Here's the current price for AAPL:");
+    expect(notice.compareDocumentPosition(answer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByText(/Answered by/)).not.toBeInTheDocument();
+  });
+
   it('renders /v1/chat cards with the existing card components and a UI disclaimer', async () => {
     const asOf = '2026-11-27T09:00:00.000Z';
     chat.mockResolvedValueOnce(reply({

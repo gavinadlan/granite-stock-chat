@@ -142,6 +142,7 @@ export function ChatInterface() {
                   </time>
                 )}
                 <div>
+                  {message.notice && <p className="mb-1 text-xs text-muted-foreground">{message.notice}</p>}
                   <MessageBubble message={message} onRetry={(text) => handleSendMessage(text)} />
                   {message.data && <MessageData data={message.data} />}
                   {message.cards && <MessageCards cards={message.cards} />}

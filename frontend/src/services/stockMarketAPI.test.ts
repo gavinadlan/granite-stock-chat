@@ -86,6 +86,19 @@ describe('chat', () => {
     const reply = await stockMarketAPI.chat([msg('price of AAPL', true)]);
     expect(fetchMock.mock.calls[1][0]).toMatch(/\/stock-price\?symbol=AAPL$/);
     expect(reply.data?.stockPrice?.symbol).toBe('AAPL');
+    expect(reply.notice).toBeUndefined();
+  });
+
+  it('on 503 AI_BUSY falls back too, with the busy notice and no model', async () => {
+    const quote = { symbol: 'AAPL', price: 1, change: 0, changePercent: 0, volume: 1, marketCap: null, currency: 'USD', source: 'Yahoo Finance', asOf: 'now', lastUpdated: 'now' };
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: { code: 'AI_BUSY', message: 'Layanan AI sedang ramai, coba lagi sebentar.' } }), { status: 503 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify(quote), { status: 200 })));
+    const reply = await stockMarketAPI.chat([msg('price of AAPL', true)]);
+    expect(reply.notice).toBe('AI sedang ramai, ini jawaban data dasar.');
+    expect(reply.data?.stockPrice?.symbol).toBe('AAPL');
+    expect(reply.model).toBeUndefined();
+    expect(reply.error).toBeUndefined();
   });
 
   it('shows a friendly error with retry on other failures, sign-in on 401', async () => {

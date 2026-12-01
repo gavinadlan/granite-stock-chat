@@ -98,6 +98,8 @@ export interface ChatMessage {
   cards?: ChatCard[];
   /** Model that wrote a /v1/chat answer; may be a fallback model when Granite is busy. */
   model?: string;
+  /** Short note shown above the answer, e.g. that the AI was busy and this is the basic keyword answer. */
+  notice?: string;
   /** Set when the request failed; the UI offers a retry with `retryText`, or sign-in when `signIn` is set. */
   error?: { message: string; retryText: string; signIn?: boolean };
   data?: {
@@ -118,6 +120,8 @@ interface BackendPrediction extends DataProvenance {
   risks: string | null;
   model?: string;
 }
+
+export const AI_BUSY_NOTICE = 'AI sedang ramai, ini jawaban data dasar.';
 
 // Above API Gateway's 30 s limit, so the backend's own timeout answer (504) arrives first.
 const CHAT_TIMEOUT_MS = 35_000;
@@ -177,7 +181,11 @@ class StockMarketAPI {
       return { ...base, content: res.text, cards: res.cards, model: res.meta.model };
     } catch (err) {
       // TODO(S2c): remove this fallback together with processMessage once streaming chat ships.
-      if (err instanceof ApiError && err.status === 503) return this.processMessage(question);
+      if (err instanceof ApiError && err.status === 503) {
+        const basic = await this.processMessage(question);
+        // Every model was busy: say so, so the basic answer is not mistaken for an AI answer.
+        return err.code === 'AI_BUSY' ? { ...basic, notice: AI_BUSY_NOTICE } : basic;
+      }
       const reason = err instanceof ApiError ? err.message : 'Unexpected error.';
       return {
         ...base,
