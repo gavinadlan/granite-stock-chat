@@ -6,7 +6,7 @@
 // When the `{ data, meta }` envelope lands (S1-04) only the response schemas change;
 // the data schemas stay as they are.
 import { z } from 'zod';
-import { CHAT_MAX_CHARS, CHAT_MAX_MESSAGES } from './constants';
+import { CHAT_MAX_CHARS } from './constants';
 
 // Plain values without zod; the frontend imports them from '@stockai/shared/constants' to keep zod out of its bundle.
 export * from './constants';
@@ -146,12 +146,17 @@ export const HealthResponseSchema = z.object({
 export type HealthResponse = z.infer<typeof HealthResponseSchema>;
 
 export const ApiErrorBodySchema = z.object({
-  error: z.object({ code: z.string(), message: z.string() }),
+  /** `resetAt` (ISO) comes with QUOTA_EXCEEDED: when the daily chat quota starts again. */
+  error: z.object({ code: z.string(), message: z.string(), resetAt: z.string().optional() }),
   requestId: z.string().optional(),
 });
 export type ApiErrorBody = z.infer<typeof ApiErrorBodySchema>;
 
 // ---- Chat (POST /v1/chat) ------------------------------------------------------------------------
+
+/** Daily chat quota; the day resets at 00:00 WIB (Asia/Jakarta). */
+export const QuotaStatusSchema = z.object({ used: z.number(), limit: z.number(), resetAt: z.string() });
+export type QuotaStatus = z.infer<typeof QuotaStatusSchema>;
 
 export const ChatMessageSchema = z.object({
   role: z.enum(['user', 'assistant']),
@@ -159,13 +164,16 @@ export const ChatMessageSchema = z.object({
 });
 export type ChatMessageInput = z.infer<typeof ChatMessageSchema>;
 
-/** History comes from the client until server-side memory lands (S2b). The last message is the user's question. */
+/** Conversation id: creation time (UTC, ms, digits only) + 8 hex chars, so ids sort by creation. */
+export const ConversationIdSchema = z.string().regex(/^\d{17}-[0-9a-f]{8}$/, 'invalid conversation id');
+
+/**
+ * One new user message. The server keeps the history (S2b): with `conversationId` it loads the earlier turns,
+ * without it a new conversation starts.
+ */
 export const ChatRequestSchema = z.object({
-  messages: z
-    .array(ChatMessageSchema)
-    .min(1)
-    .max(CHAT_MAX_MESSAGES)
-    .refine((m) => m[m.length - 1]?.role === 'user', { message: 'the last message must be from the user' }),
+  conversationId: ConversationIdSchema.optional(),
+  message: z.string().trim().min(1).max(CHAT_MAX_CHARS),
 });
 export type ChatRequest = z.infer<typeof ChatRequestSchema>;
 
@@ -184,5 +192,52 @@ export const ChatResponseSchema = z.object({
   usage: z.object({ inputTokens: z.number(), outputTokens: z.number() }),
   /** Who answered: the UI shows the model, which may be a fallback (not Granite) when Granite is busy. */
   meta: z.object({ provider: z.string(), model: z.string() }),
+  /** Where the turn was saved; new conversations get an automatic title. */
+  conversation: z.object({ id: ConversationIdSchema, title: z.string() }),
+  quota: QuotaStatusSchema,
 });
 export type ChatResponse = z.infer<typeof ChatResponseSchema>;
+
+// ---- Conversations (GET/PATCH/DELETE /v1/conversations...) ---------------------------------------
+
+export const ConversationSummarySchema = z.object({
+  id: ConversationIdSchema,
+  title: z.string(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  lastMessagePreview: z.string(),
+});
+export type ConversationSummary = z.infer<typeof ConversationSummarySchema>;
+
+export const ConversationListResponseSchema = z.object({
+  conversations: z.array(ConversationSummarySchema),
+  /** Pass as `cursor` for the next (older) page; null on the last page. */
+  nextCursor: z.string().nullable(),
+});
+export type ConversationListResponse = z.infer<typeof ConversationListResponseSchema>;
+
+export const StoredMessageSchema = z.object({
+  id: z.string(),
+  role: z.enum(['user', 'assistant']),
+  text: z.string(),
+  createdAt: z.string(),
+  cards: z.array(ChatCardSchema).optional(),
+  /** Cards left out because the saved copy is limited to 50 KB. */
+  cardsOmitted: z.number().optional(),
+  model: z.string().optional(),
+});
+export type StoredMessage = z.infer<typeof StoredMessageSchema>;
+
+export const MessagesResponseSchema = z.object({
+  conversation: ConversationSummarySchema,
+  /** Oldest first. */
+  messages: z.array(StoredMessageSchema),
+  /** Pass as `cursor` for older messages; null when there are none. */
+  nextCursor: z.string().nullable(),
+});
+export type MessagesResponse = z.infer<typeof MessagesResponseSchema>;
+
+export const RenameConversationRequestSchema = z.object({ title: z.string().trim().min(1).max(80) });
+
+export const UsageResponseSchema = z.object({ chat: QuotaStatusSchema });
+export type UsageResponse = z.infer<typeof UsageResponseSchema>;

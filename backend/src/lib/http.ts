@@ -14,6 +14,8 @@ export class HttpError extends Error {
     readonly code: string,
     /** safe, user-facing message */
     message: string,
+    /** extra safe fields for the error body, e.g. { resetAt } with QUOTA_EXCEEDED */
+    readonly details: Record<string, string | number> = {},
   ) {
     super(message);
   }
@@ -35,6 +37,8 @@ type Claims = Record<string, string | number | boolean | string[] | undefined>;
 export interface HttpEvent {
   headers?: Record<string, string | undefined>;
   queryStringParameters?: Record<string, string | undefined> | null;
+  /** e.g. { id } for /v1/conversations/{id} */
+  pathParameters?: Record<string, string | undefined> | null;
   body?: string | null;
   isBase64Encoded?: boolean;
   rawPath?: string;
@@ -87,8 +91,10 @@ type QueryParams = Record<string, string | undefined>;
 
 export type LambdaHandler = (event: HttpEvent, context?: Partial<Context>) => Promise<HttpResult>;
 
-interface HandlerOptions<S, B> {
+interface HandlerOptions<S, B, P> {
   querySchema?: S;
+  /** Path parameters schema, e.g. z.object({ id: ConversationIdSchema }). */
+  pathSchema?: P;
   /** JSON body schema (POST routes). Validated after auth, so an anonymous caller gets 401, not 400. */
   bodySchema?: B;
   /** Route without authorizer. Default false: the handler answers 401 unless API Gateway verified a user. */
@@ -96,9 +102,20 @@ interface HandlerOptions<S, B> {
 }
 
 /** Wrap a handler function: auth (unless public), query validation, logging and safe error bodies. */
-export function handler<S extends z.ZodTypeAny = z.ZodType<QueryParams>, B extends z.ZodTypeAny = z.ZodType<undefined>>(
-  fn: (ctx: { event: HttpEvent; query: z.output<S>; body: z.output<B>; requestId: string; userId: string | null }) => Promise<HandlerResult>,
-  options: HandlerOptions<S, B> = {},
+export function handler<
+  S extends z.ZodTypeAny = z.ZodType<QueryParams>,
+  B extends z.ZodTypeAny = z.ZodType<undefined>,
+  P extends z.ZodTypeAny = z.ZodType<undefined>,
+>(
+  fn: (ctx: {
+    event: HttpEvent;
+    query: z.output<S>;
+    body: z.output<B>;
+    params: z.output<P>;
+    requestId: string;
+    userId: string | null;
+  }) => Promise<HandlerResult>,
+  options: HandlerOptions<S, B, P> = {},
 ): LambdaHandler {
   return async (event, context) => {
     const requestId = context?.awsRequestId || randomUUID();
@@ -113,13 +130,19 @@ export function handler<S extends z.ZodTypeAny = z.ZodType<QueryParams>, B exten
         if (!parsed.success) throw badRequest(formatZodError(parsed.error));
         query = parsed.data;
       }
+      let params = undefined as z.output<P>; // no schema: handlers without path parameters never read them
+      if (options.pathSchema) {
+        const parsed = options.pathSchema.safeParse(event?.pathParameters ?? {});
+        if (!parsed.success) throw badRequest(formatZodError(parsed.error, 'path'));
+        params = parsed.data;
+      }
       let body = undefined as z.output<B>; // no schema: handlers without a body never read it
       if (options.bodySchema) {
         const parsed = options.bodySchema.safeParse(parseBody(event));
         if (!parsed.success) throw badRequest(formatZodError(parsed.error, 'body'));
         body = parsed.data;
       }
-      const result = await fn({ event, query, body, requestId, userId });
+      const result = await fn({ event, query, body, params, requestId, userId });
       const extra: Headers = result.cacheSeconds
         ? { 'Cache-Control': `public, max-age=${result.cacheSeconds}` }
         : { 'Cache-Control': 'no-store' };
@@ -130,7 +153,7 @@ export function handler<S extends z.ZodTypeAny = z.ZodType<QueryParams>, B exten
         log(err.status >= 500 ? 'error' : 'info', 'request failed', {
           requestId, route, status: err.status, code: err.code, error: err.message, ms: Date.now() - started,
         });
-        return json(err.status, { error: { code: err.code, message: err.message }, requestId });
+        return json(err.status, { error: { code: err.code, message: err.message, ...err.details }, requestId });
       }
       const e = err instanceof Error ? err : undefined;
       log('error', 'unhandled error', { requestId, route, error: e?.message, stack: e?.stack });

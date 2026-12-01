@@ -14,6 +14,8 @@ provider:
     LLM_MODEL: ${env:LLM_MODEL, 'ibm-granite/granite-3.3-8b-instruct'}
     # Single table for cache now, user data from Sprint 2 (design: roadmap/sprint-1-backend-data.md S1-04).
     TABLE_NAME: !Ref StockAiTable
+    # Chat messages per user per WIB day (src/services/quota.ts).
+    FREE_CHAT_DAILY: ${env:FREE_CHAT_DAILY, '30'}
     # Secrets are resolved at deploy time from SSM Parameter Store.
     # See docs/DEPLOYMENT.md#1-secrets. Never hardcode values here.
     # Each key is injected only into the function that uses it (see `functions:` below).
@@ -28,6 +30,8 @@ provider:
       allowedMethods:
         - GET
         - POST
+        - PATCH
+        - DELETE
         - OPTIONS
       maxAge: 600
     authorizers:
@@ -56,6 +60,8 @@ provider:
             - dynamodb:DeleteItem
             - dynamodb:Query
             - dynamodb:BatchGetItem
+            # Deleting a conversation removes its messages 25 at a time.
+            - dynamodb:BatchWriteItem
           Resource:
             - !GetAtt StockAiTable.Arn
             - !Join ['/', [!GetAtt StockAiTable.Arn, 'index', '*']]
@@ -96,7 +102,7 @@ functions:
   # Each function serves its /v1 route plus the legacy path as an alias.
   # Legacy paths are removed in S1-10 once the frontend uses /v1.
   # Public routes have no authorizer and their handler passes { public: true }.
-  # Every other route (projection, chat; watchlist and alerts later) needs `authorizer: { name: cognitoJwt }`;
+  # Every other route (projection, chat, conversations, usage; watchlist and alerts later) needs `authorizer: { name: cognitoJwt }`;
   # the handler wrapper also answers 401 without a verified user, so a forgotten authorizer fails closed.
   health:
     handler: src/handlers/health.handler
@@ -164,6 +170,43 @@ functions:
       # Fallback provider (LLM_PROVIDER=replicate) and the news tool.
       REPLICATE_API_KEY: ${ssm:/stockai/${sls:stage}/replicate-api-key}
       NEWS_API_KEY: ${ssm:/stockai/${sls:stage}/news-api-key}
+
+  conversations:
+    handler: src/handlers/conversations.handler
+    events:
+      - httpApi:
+          path: /v1/conversations
+          method: GET
+          authorizer:
+            name: cognitoJwt
+      - httpApi:
+          path: /v1/conversations/{id}/messages
+          method: GET
+          authorizer:
+            name: cognitoJwt
+      - httpApi:
+          path: /v1/conversations/{id}
+          method: PATCH
+          authorizer:
+            name: cognitoJwt
+      - httpApi:
+          path: /v1/conversations/{id}
+          method: DELETE
+          authorizer:
+            name: cognitoJwt
+    timeout: 15
+    memorySize: 256
+
+  usage:
+    handler: src/handlers/usage.handler
+    events:
+      - httpApi:
+          path: /v1/me/usage
+          method: GET
+          authorizer:
+            name: cognitoJwt
+    timeout: 5
+    memorySize: 128
 
   technicals:
     handler: src/handlers/technicals.handler
