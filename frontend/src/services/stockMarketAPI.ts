@@ -1,9 +1,18 @@
 // Stock data access + (temporary) keyword-based chat routing.
 // All data comes from our backend (see apiClient.ts). When data is unavailable
 // we say so; we never fabricate prices, indicators, predictions or news.
-// The keyword router is replaced by the LLM orchestrator in Sprint 2 (S2-06).
-import type { HistoryInterval, HistoryRange, HistoryResponse } from '@stockai/shared';
-import { apiGet, ApiError } from './apiClient';
+// Chat goes to the LLM orchestrator (POST /v1/chat); the keyword router below is only its fallback.
+import {
+  CHAT_MAX_CHARS,
+  CHAT_MAX_MESSAGES,
+  type ChatCard,
+  type ChatMessageInput,
+  type ChatResponse,
+  type HistoryInterval,
+  type HistoryRange,
+  type HistoryResponse,
+} from '@stockai/shared';
+import { apiGet, apiPost, ApiError } from './apiClient';
 import { formatSymbol } from '@/lib/symbolUtils';
 import { API_CONSTANTS } from '@/lib/constants';
 
@@ -85,6 +94,8 @@ export interface ChatMessage {
   content: string;
   isUser: boolean;
   timestamp: Date;
+  /** Data cards from /v1/chat: real service data, rendered with the existing card components. */
+  cards?: ChatCard[];
   /** Set when the request failed; the UI offers a retry with `retryText`, or sign-in when `signIn` is set. */
   error?: { message: string; retryText: string; signIn?: boolean };
   data?: {
@@ -104,6 +115,17 @@ interface BackendPrediction extends DataProvenance {
   reasoning: string;
   risks: string | null;
   model?: string;
+}
+
+// Above API Gateway's 30 s limit, so the backend's own timeout answer (504) arrives first.
+const CHAT_TIMEOUT_MS = 35_000;
+
+/** The last CHAT_MAX_MESSAGES turns as /v1/chat input; failed replies are skipped, long texts are cut. */
+export function toChatHistory(messages: ChatMessage[]): ChatMessageInput[] {
+  return messages
+    .filter((m) => !m.error && m.content.trim())
+    .slice(-CHAT_MAX_MESSAGES)
+    .map((m) => ({ role: m.isUser ? 'user' : 'assistant', content: m.content.trim().slice(0, CHAT_MAX_CHARS) }));
 }
 
 class StockMarketAPI {
@@ -140,6 +162,30 @@ class StockMarketAPI {
     return apiGet<NewsResult>('/market-news', { symbol: formatSymbol(symbol) });
   }
 
+  /**
+   * Answer the last user message with the AI orchestrator. `messages` is the conversation so far, newest last
+   * (server-side memory arrives in S2b). Falls back to keyword routing only when the AI service is down (503).
+   */
+  async chat(messages: ChatMessage[]): Promise<ChatMessage> {
+    const history = toChatHistory(messages);
+    const question = history[history.length - 1]?.content ?? '';
+    const base = { id: crypto.randomUUID(), isUser: false, timestamp: new Date() };
+    try {
+      const res = await apiPost<ChatResponse>('/v1/chat', { messages: history }, { timeoutMs: CHAT_TIMEOUT_MS });
+      return { ...base, content: res.text, cards: res.cards };
+    } catch (err) {
+      // TODO(S2c): remove this fallback together with processMessage once streaming chat ships.
+      if (err instanceof ApiError && err.status === 503) return this.processMessage(question);
+      const reason = err instanceof ApiError ? err.message : 'Unexpected error.';
+      return {
+        ...base,
+        content: `Sorry, I couldn't answer that. ${reason}`,
+        error: { message: reason, retryText: question, signIn: err instanceof ApiError && err.status === 401 },
+      };
+    }
+  }
+
+  /** Keyword routing, kept as the fallback of chat() while the AI service is unavailable. TODO(S2c): remove. */
   async processMessage(message: string): Promise<ChatMessage> {
     const base = { id: `${Date.now()}`, isUser: false, timestamp: new Date() };
     const lower = message.toLowerCase();

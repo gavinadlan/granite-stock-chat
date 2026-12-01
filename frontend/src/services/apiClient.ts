@@ -26,10 +26,25 @@ async function authHeader(): Promise<Record<string, string>> {
   }
 }
 
-export async function apiGet<T>(
+export function apiGet<T>(
   path: string,
   params: Record<string, string | undefined> = {},
   { timeoutMs = DEFAULT_TIMEOUT_MS }: { timeoutMs?: number } = {},
+): Promise<T> {
+  return request<T>('GET', path, params, undefined, timeoutMs);
+}
+
+/** JSON POST to our backend (e.g. /v1/chat). */
+export function apiPost<T>(path: string, body: unknown, { timeoutMs = DEFAULT_TIMEOUT_MS }: { timeoutMs?: number } = {}): Promise<T> {
+  return request<T>('POST', path, {}, body, timeoutMs);
+}
+
+async function request<T>(
+  method: 'GET' | 'POST',
+  path: string,
+  params: Record<string, string | undefined>,
+  body: unknown,
+  timeoutMs: number,
 ): Promise<T> {
   if (!BASE_URL) {
     throw new ApiError('VITE_API_URL is not configured', 'CONFIG', 0);
@@ -43,7 +58,14 @@ export async function apiGet<T>(
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   let res: Response;
   try {
-    res = await fetch(url, { headers: { Accept: 'application/json', ...(await authHeader()) }, signal: controller.signal });
+    const headers: Record<string, string> = { Accept: 'application/json', ...(await authHeader()) };
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    res = await fetch(url, {
+      method,
+      headers,
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      signal: controller.signal,
+    });
   } catch (err) {
     const timedOut = err instanceof DOMException && err.name === 'AbortError';
     throw new ApiError(timedOut ? 'The request timed out.' : 'Network error. Check your connection.', timedOut ? 'TIMEOUT' : 'NETWORK', 0);
@@ -51,9 +73,9 @@ export async function apiGet<T>(
     clearTimeout(timer);
   }
 
-  let body: unknown = null;
+  let payload: unknown = null;
   try {
-    body = await res.json();
+    payload = await res.json();
   } catch {
     // non-JSON body (e.g. gateway error page)
   }
@@ -61,8 +83,8 @@ export async function apiGet<T>(
   if (res.status === 401) throw new ApiError('Your session has ended. Sign in again to use this feature.', 'UNAUTHORIZED', 401);
   if (res.status === 403) throw new ApiError('Your account does not have access to this feature.', 'FORBIDDEN', 403);
   if (!res.ok) {
-    const err = (body as { error?: { code?: string; message?: string } } | null)?.error;
+    const err = (payload as { error?: { code?: string; message?: string } } | null)?.error;
     throw new ApiError(err?.message || `Request failed (HTTP ${res.status})`, err?.code || 'HTTP_ERROR', res.status);
   }
-  return body as T;
+  return payload as T;
 }

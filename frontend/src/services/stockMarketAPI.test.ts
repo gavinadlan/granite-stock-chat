@@ -4,7 +4,7 @@ vi.mock('aws-amplify/auth', () => ({ fetchAuthSession: vi.fn().mockResolvedValue
 
 // apiClient reads VITE_API_URL at import time, so pin it before importing (overrides any .env.local).
 vi.stubEnv('VITE_API_URL', 'https://api.test');
-const { stockMarketAPI } = await import('./stockMarketAPI');
+const { stockMarketAPI, toChatHistory } = await import('./stockMarketAPI');
 
 describe('extractSymbol', () => {
   it.each([
@@ -48,5 +48,52 @@ describe('processMessage', () => {
     expect(reply.content).toMatch(/does not have access/);
     expect(reply.content).not.toMatch(/Forbidden/);
     expect(reply.error?.signIn).toBe(false);
+  });
+});
+
+describe('chat', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+  const msg = (content: string, isUser: boolean, extra = {}) => ({ id: content, content, isUser, timestamp: new Date(), ...extra });
+
+  it('toChatHistory keeps the last 12 turns, drops failed replies and trims text', () => {
+    const many = Array.from({ length: 15 }, (_, i) => msg(` m${i} `, i % 2 === 0));
+    const history = toChatHistory([...many, msg('Sorry', false, { error: { message: 'x', retryText: 'y' } })]);
+    expect(history).toHaveLength(12);
+    expect(history[0]).toEqual({ role: 'assistant', content: 'm3' });
+    expect(history[11]).toEqual({ role: 'user', content: 'm14' });
+  });
+
+  it('posts the history to /v1/chat and returns text plus cards', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ text: 'Halo', cards: [], usage: { inputTokens: 1, outputTokens: 1 } }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const reply = await stockMarketAPI.chat([msg('harga BBCA?', true)]);
+    expect(reply).toMatchObject({ content: 'Halo', cards: [], isUser: false });
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('https://api.test/v1/chat');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(init.body)).toEqual({ messages: [{ role: 'user', content: 'harga BBCA?' }] });
+  });
+
+  it('falls back to keyword routing only on 503', async () => {
+    const quote = { symbol: 'AAPL', price: 1, change: 0, changePercent: 0, volume: 1, marketCap: null, currency: 'USD', source: 'Yahoo Finance', asOf: 'now', lastUpdated: 'now' };
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: { code: 'PROVIDER_UNAVAILABLE', message: 'The AI service is unavailable right now.' } }), { status: 503 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify(quote), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const reply = await stockMarketAPI.chat([msg('price of AAPL', true)]);
+    expect(fetchMock.mock.calls[1][0]).toMatch(/\/stock-price\?symbol=AAPL$/);
+    expect(reply.data?.stockPrice?.symbol).toBe('AAPL');
+  });
+
+  it('shows a friendly error with retry on other failures, sign-in on 401', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: { code: 'AI_TIMEOUT', message: 'The AI service took too long to answer.' } }), { status: 504 })));
+    const slow = await stockMarketAPI.chat([msg('harga BBCA?', true)]);
+    expect(slow.content).toBe("Sorry, I couldn't answer that. The AI service took too long to answer.");
+    expect(slow.error).toMatchObject({ retryText: 'harga BBCA?', signIn: false });
+
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{"message":"Unauthorized"}', { status: 401 })));
+    expect((await stockMarketAPI.chat([msg('harga BBCA?', true)])).error?.signIn).toBe(true);
   });
 });
