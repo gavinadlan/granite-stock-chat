@@ -3,7 +3,7 @@
 `POST /v1/chat` answers stock questions with IBM Granite. The model decides which data to fetch; our code fetches it and computes every number. The model then explains the data. Cards in the response carry the real service data, and the UI renders those numbers rather than the model's text.
 
 ```
-client ── POST /v1/chat {messages} + JWT ──> handlers/chat.ts
+client ── POST /v1/chat {conversationId?, message} + JWT ──> handlers/chat.ts ── quota + history (DynamoDB)
             ai/orchestrator.ts  (max 4 tool steps, deadline 25 s)
               ├─ llm/ (watsonx | replicate)  ← system prompt v3 + history + tool specs
               └─ ai/tools.ts  → services/* (S1-04 cache) → Yahoo Finance / NewsAPI
@@ -77,7 +77,10 @@ Broken JSON is re-prompted once, and after that the orchestrator answers honestl
 
 ## Orchestrator
 
-1. **Prompt:** system prompt v3, then the client history (at most 12 messages, 2000 chars each, text only: earlier tool results are never resent). The language comes from the **last user message only**, and the prompt's last line is `Reply in <language>, … even if earlier messages use another language.`
+1. **Prompt:** system prompt v3, then the conversation history loaded by the server (S2b): the last 11 saved messages plus the new one, 2000 chars each, text only. Earlier tool results and cards are never resent.
+   - The **last user message** decides the language.
+   - If it is short or ambiguous ("ok", "AAPL"), the language follows the latest earlier user message that has a clear one, and defaults to **Indonesian** when there is none or no history.
+   - The prompt's last line is `Reply in <language>, … even if earlier messages use another language.`
 2. **Up to 4 steps:** model with tools → tool calls run **in parallel** (identical calls are run once per request) → results go back as `role: tool` messages wrapped in `<tool_result name="...">...</tool_result>`.
 2b. **Forced tool step:**
    - Trigger: the last user message names a stock and the model's **first** step calls no tool. A stock counts as named when `findSymbols` in `ai/symbols.ts` finds an IDX ticker in any case, an all-caps ticker, a suffixed ticker or a known company name.
@@ -149,12 +152,31 @@ Live tests of v1 found five problems. Each has a fix:
 - Text comes first, then the cards. Same-type cards sit 2 per row from `md` up.
 - One muted meta line combines "Not financial advice · Bukan nasihat keuangan" (only when the answer shows data and no card already has a disclaimer) with "Answered by <model>".
 
+## Conversations and quota (S2b)
+
+- **Storage:** single table `stockai-<stage>`.
+  - Conversation: `USER#<sub>` / `CONV#<id>`. The id starts with the creation time, so ids sort by creation. The key holds the owner, so reading it with the caller's sub is the ownership check.
+  - Message: `CONV#<id>` / `MSG#<createdAt>#<msgId>`, with role, text, model, usage, and cards limited to 50 KB.
+- **Flow of `POST /v1/chat`:**
+  1. Ownership check: a foreign or unknown id returns 404 at no cost.
+  2. Load the history.
+  3. Consume the quota.
+  4. Run the orchestrator.
+  5. Title new conversations.
+  6. Save the question and answer.
+  7. Answer with `conversation` and `quota`.
+- **Refund:** if anything fails after step 3 (AI busy, timeout, a save error), the message is given back to the quota.
+- **Title:** at most 6 words from the model that just answered, within 4 s and only when at least 5 s of the 25 s deadline are left. Otherwise, or on any failure, the first 40 characters of the question. Logged as `titleGenerated`.
+- **Quota:** `FREE_CHAT_DAILY` (30) messages per user per WIB day, counted by an atomic conditional `UpdateItem` (`USER#<sub>` / `QUOTA#<day>`, TTL 3 days). Over the limit: `429 QUOTA_EXCEEDED` with `resetAt`. The UI shows "N of 30 messages left today" under the composer, and the usage in Settings.
+- **Endpoints:** `GET/PATCH/DELETE /v1/conversations…` and `GET /v1/me/usage` ([API.md](API.md#7-conversations)).
+
 ## Errors
 
 | Situation | HTTP | Client message | Log |
 |---|---|---|---|
 | No/invalid JWT | 401 | Sign in to use this feature. | – |
 | Invalid body | 400 / 413 | field errors | – |
+| Daily quota used up | 429 `QUOTA_EXCEEDED` (+ `resetAt`) | You have used all 30 chat messages for today. The limit resets at 00:00 WIB. | – |
 | Every model busy (429/5xx) or too slow (10 s each) | 503 `AI_BUSY` | Layanan AI sedang ramai, coba lagi sebentar. | each model's status and code |
 | Provider not configured, other 4xx (e.g. 402) | 503 `PROVIDER_UNAVAILABLE` | The AI service is unavailable right now. Please try again in a moment. | reason, status, provider message |
 | Deadline (25 s) | 504 `AI_TIMEOUT` | The AI service took too long to answer. … | reason |
