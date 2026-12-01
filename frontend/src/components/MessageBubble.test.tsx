@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import { MessageBubble } from './MessageBubble';
 
 describe('MessageBubble', () => {
@@ -13,6 +14,19 @@ describe('MessageBubble', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: /try again/i }));
     expect(onRetry).toHaveBeenCalledWith('price AAPL');
+  });
+
+  it('links to sign-in instead of retrying when the session ended (401)', () => {
+    render(
+      <MemoryRouter>
+        <MessageBubble
+          message={{ id: '5', content: 'Sign in again', isUser: false, timestamp: new Date(), error: { message: 'x', retryText: 'predict AAPL', signIn: true } }}
+          onRetry={() => {}}
+        />
+      </MemoryRouter>,
+    );
+    expect(screen.getByRole('link', { name: /sign in again/i })).toHaveAttribute('href', '/login');
+    expect(screen.queryByRole('button', { name: /try again/i })).not.toBeInTheDocument();
   });
 
   it('shows no retry button for normal messages', () => {

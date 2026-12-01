@@ -5,5 +5,5 @@ import { technicals } from '../services/technicals';
 
 export const handler = httpHandler(
   async ({ query }) => ({ body: await technicals(query.symbol), cacheSeconds: 300 }),
-  { querySchema: SymbolQuerySchema },
+  { querySchema: SymbolQuerySchema, public: true },
 );

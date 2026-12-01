@@ -57,6 +57,9 @@ export async function apiGet<T>(
   } catch {
     // non-JSON body (e.g. gateway error page)
   }
+  // The gateway's JWT authorizer answers 401/403 with a bare {"message"}; say what the user can do instead.
+  if (res.status === 401) throw new ApiError('Your session has ended. Sign in again to use this feature.', 'UNAUTHORIZED', 401);
+  if (res.status === 403) throw new ApiError('Your account does not have access to this feature.', 'FORBIDDEN', 403);
   if (!res.ok) {
     const err = (body as { error?: { code?: string; message?: string } } | null)?.error;
     throw new ApiError(err?.message || `Request failed (HTTP ${res.status})`, err?.code || 'HTTP_ERROR', res.status);

@@ -5,6 +5,6 @@ export default defineConfig({
     environment: 'node',
     include: ['test/**/*.test.ts'],
     // src/lib/config.ts validates env at import time.
-    env: { STAGE: 'test', ALLOWED_ORIGINS: 'https://stockai.gavinadlan.my.id' },
+    env: { STAGE: 'test' },
   },
 });

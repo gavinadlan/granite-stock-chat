@@ -11,10 +11,6 @@ const optionalSecret = z
 
 const EnvSchema = z.object({
   STAGE: z.string().min(1),
-  ALLOWED_ORIGINS: z
-    .string()
-    .min(1)
-    .transform((v) => v.split(',').map((o) => o.trim()).filter(Boolean)),
   LLM_MODEL: z.string().min(1).default('ibm-granite/granite-3.3-8b-instruct'),
   REPLICATE_API_KEY: optionalSecret,
   NEWS_API_KEY: optionalSecret,

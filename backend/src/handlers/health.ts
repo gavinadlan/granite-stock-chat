@@ -5,4 +5,4 @@ import { handler as httpHandler } from '../lib/http';
 
 export const handler = httpHandler(async () => ({
   body: { status: 'ok', stage: config.STAGE, time: new Date().toISOString() } satisfies HealthResponse,
-}));
+}), { public: true });

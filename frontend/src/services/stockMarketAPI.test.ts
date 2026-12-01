@@ -34,4 +34,19 @@ describe('processMessage', () => {
     expect(reply.data).toBeUndefined();
     expect(fetchMock).toHaveBeenCalledWith(expect.stringMatching(/^https:\/\/api\.test\//), expect.anything());
   });
+
+  it('turns a gateway 401 on the AI outlook into a sign-in prompt, not a network error', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{"message":"Unauthorized"}', { status: 401 })));
+    const reply = await stockMarketAPI.processMessage('predict AAPL');
+    expect(reply.content).toBe("Sorry, I couldn't get an AI outlook for AAPL. Your session has ended. Sign in again to use this feature.");
+    expect(reply.error).toMatchObject({ signIn: true, retryText: 'predict AAPL' });
+  });
+
+  it('explains a 403 without leaking the gateway body', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{"message":"Forbidden"}', { status: 403 })));
+    const reply = await stockMarketAPI.processMessage('predict AAPL');
+    expect(reply.content).toMatch(/does not have access/);
+    expect(reply.content).not.toMatch(/Forbidden/);
+    expect(reply.error?.signIn).toBe(false);
+  });
 });

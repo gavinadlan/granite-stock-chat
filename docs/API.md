@@ -6,25 +6,42 @@ This document describes the API endpoints for the Stock Market Chatbot backend.
 
 ## Base URL
 
-- **Development**: `http://localhost:3001`
-- **Production**: `https://your-api-gateway-url.amazonaws.com/dev`
+- **Development**: `http://localhost:3001` (serverless-offline)
+- **Deployed**: `https://<api-id>.execute-api.us-east-1.amazonaws.com` (API Gateway HTTP API, `$default` stage: no `/dev` or `/prod` prefix; each stage has its own API id).
+  Custom domain `api.stockai.gavinadlan.my.id` is S1-02b.
 
 ## Authentication
 
-Currently, no authentication is required. All endpoints are publicly accessible.
+Market data is public. Endpoints that cost money per call (the LLM projection) need a Cognito token:
+
+```
+Authorization: Bearer <Cognito access token>
+```
+
+API Gateway's JWT authorizer (`cognitoJwt`) checks the signature, `exp`, `iss`
+(`https://cognito-idp.us-east-1.amazonaws.com/<UserPoolId>`) and that `aud` (ID token) or `client_id`
+(access token, what the frontend sends) equals the app client id. Without a valid token the gateway answers
+`401 {"message":"Unauthorized"}` before the Lambda runs. Handlers are protected by default too: a route
+deployed without the authorizer answers `401 { "error": { "code": "UNAUTHORIZED" } }`.
+
+Future endpoints (watchlist, alerts, chat) are protected.
+
+> serverless-offline does not verify JWTs unless started with `--ignoreJWTSignature`, so protected routes
+> answer 401 locally. Test them on the dev stage.
 
 ## Endpoints
 
 Every endpoint is served under `/v1` and, until S1-10, also under its legacy path.
 Both paths run the same handler and return the same body and query parameters.
 
-| `/v1` path | Legacy alias |
-|---|---|
-| `GET /v1/quote` | `GET /stock-price` |
-| `GET /v1/projection` | `GET /ai-prediction` |
-| `GET /v1/technicals` | `GET /technical-analysis` |
-| `GET /v1/news` | `GET /market-news` |
-| `GET /v1/health` | `GET /health` |
+| `/v1` path | Legacy alias | Auth |
+|---|---|---|
+| `GET /v1/quote` | `GET /stock-price` | Public |
+| `GET /v1/projection` | `GET /ai-prediction` | Cognito JWT |
+| `GET /v1/technicals` | `GET /technical-analysis` | Public |
+| `GET /v1/history` | (none) | Public |
+| `GET /v1/news` | `GET /market-news` | Public |
+| `GET /v1/health` | `GET /health` | Public |
 
 Response shapes are defined as zod schemas in `packages/shared/src/index.ts`.
 
@@ -288,20 +305,27 @@ All endpoints return appropriate HTTP status codes and error messages.
 
 **Common Error Codes**:
 - `400`: Bad Request - Missing or invalid parameters
+- `401`: Missing, expired or invalid token on a protected route (body has no details)
+- `403`: Token valid but not allowed
+- `429`: Throttled by API Gateway (see Rate Limits)
 - `500`: Internal Server Error - Server-side error
 
 ---
 
 ## Rate Limits
 
-- **Free Tier**: 100 requests per hour
-- **Paid Tier**: 1000 requests per hour
+Default route throttling on the HTTP API stage: burst 50, rate 20 requests/second. Excess requests get `429`.
+These limits are **global for the stage** (all clients together), not per IP or per user. Per-IP limits need
+AWS WAF and are deferred.
 
 ---
 
 ## CORS
 
-All endpoints support CORS for cross-origin requests from web applications.
+CORS is answered by API Gateway (`provider.httpApi.cors` in `backend/serverless.yml`): origins from
+`custom.allowedOrigins.<stage>` only (never `*`), headers `Content-Type` and `Authorization`, methods `GET`
+and `OPTIONS`, preflight cached 10 minutes. Handlers send no `Access-Control-*` headers, so the header is
+never duplicated.
 
 ---
 

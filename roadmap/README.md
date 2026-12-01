@@ -120,7 +120,7 @@ Sprint <N> selesai. Baca roadmap/<file-sprint>.md, cek setiap task terhadap kode
 | **UI-04** | Landing v2: ticker live & panel jawaban ([mockup](../docs/design/landing-v2.html)) | 🤖🧠 | – | 🟡 kode di main (PR #3); uji manual belum tercatat |
 | **UI-05** | Tipografi Archivo variable ([ui-05-font.md](ui-05-font.md)) | 🤖🧠 | – | 🟡 PR terbuka; cek visual belum tercatat |
 | **S1-01** | Backend → TypeScript + esbuild + struktur baru | 🤖🧠 | 6 | ✅ |
-| **S1-02** | HTTP API + Cognito JWT authorizer + stage | 🤝🧠 | 4 | ☐ |
+| **S1-02** | HTTP API + Cognito JWT authorizer + stage | 🤝🧠 | 4 | 🟡 scoped; custom domain = S1-02b ([s1-02-http-api-auth.md](s1-02-http-api-auth.md)); belum di-deploy (cutover manual) |
 | **S1-03** | Provider adapter + retry + circuit breaker | 🤖 | 6 | ☐ |
 | **S1-04** | DynamoDB single-table + cache | 🤖 | 4 | 🟡 scoped, S1-03 menyusul ([s1-04-cache.md](s1-04-cache.md)); belum di-deploy |
 | **S1-05** | Indikator teknikal asli | 🤖 | 5 | ✅ |
