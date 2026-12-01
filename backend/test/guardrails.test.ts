@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { detectLanguage, findUngroundedNumbers, wrapToolResult } from '../src/ai/guardrails';
+import { chooseLanguage, detectLanguage, findUngroundedNumbers, wrapToolResult } from '../src/ai/guardrails';
 import { systemPrompt } from '../src/ai/prompts/system';
 
 describe('detectLanguage', () => {
@@ -9,8 +9,33 @@ describe('detectLanguage', () => {
     ['bandingkan BBCA dan BBRI', 'id'],
     ['What is the price of AAPL today?', 'en'],
     ['compare NVDA and AMD please', 'en'],
-    ['AAPL', 'en'],
+    ['halo', 'id'],
+    ['hello', 'en'],
+    ['AAPL', null],
+    ['ok', null],
   ])('%s -> %s', (text, lang) => expect(detectLanguage(text)).toBe(lang));
+});
+
+describe('chooseLanguage', () => {
+  const u = (content: string) => ({ role: 'user', content });
+  const a = (content: string) => ({ role: 'assistant', content });
+  it('the last user message decides when it is clear', () => {
+    expect(chooseLanguage([u('harga BBCA berapa?'), a('BBCA di Rp9.875.'), u("What is NVDA's RSI?")])).toBe('en');
+    expect(chooseLanguage([u('What is the price of AAPL?'), a('AAPL is $1.'), u('kalau TLKM gimana?')])).toBe('id');
+  });
+  it('a short or ambiguous message follows the earlier user messages', () => {
+    expect(chooseLanguage([u('What is the price of AAPL?'), a('AAPL is $1.'), u('ok')])).toBe('en');
+    expect(chooseLanguage([u('harga BBCA berapa?'), a('BBCA di Rp9.875.'), u('ok')])).toBe('id');
+    expect(chooseLanguage([u('AAPL'), a('…'), u('ok')])).toBe('id');
+  });
+  it('defaults to Indonesian without history', () => {
+    expect(chooseLanguage([u('ok')])).toBe('id');
+    expect(chooseLanguage([u('AAPL')])).toBe('id');
+    expect(chooseLanguage([u('halo')])).toBe('id');
+  });
+  it('ignores assistant messages', () => {
+    expect(chooseLanguage([a('What is the price of AAPL?'), u('ok')])).toBe('id');
+  });
 });
 
 describe('wrapToolResult', () => {
